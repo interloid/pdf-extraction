@@ -21,6 +21,8 @@ export interface WizardState {
   selectedElements: SelectedElement[];
   fieldMappings: Mapping[];
   apiData: unknown | null;
+  /** Which mock GET API (GET /api/mock/sources) the mappings read from. */
+  apiSource: string;
   generatedPdfUrl: string | null;
   currentStep: number;
 
@@ -37,6 +39,7 @@ export const initialState: WizardState = {
   selectedElements: [],
   fieldMappings: [],
   apiData: null,
+  apiSource: "invoice",
   generatedPdfUrl: null,
   currentStep: 1,
   reviewConfirmed: false,
@@ -47,6 +50,7 @@ export const initialState: WizardState = {
 
 type Action =
   | { type: "reset" }
+  | { type: "setApiSource"; source: string }
   | { type: "restart" }
   | { type: "goTo"; step: number }
   | { type: "uploaded"; meta: DocumentMeta }
@@ -70,7 +74,7 @@ function reducer(state: WizardState, action: Action): WizardState {
       return { ...initialState };
     case "restart":
       // Same PDF, fresh run: keep only the upload and go back to step 1.
-      return { ...initialState, documentId: state.documentId, uploadedFile: state.uploadedFile };
+      return { ...initialState, documentId: state.documentId, uploadedFile: state.uploadedFile, apiSource: state.apiSource };
     case "goTo":
       return { ...state, currentStep: Math.min(6, Math.max(1, action.step)) };
     case "uploaded":
@@ -78,6 +82,7 @@ function reducer(state: WizardState, action: Action): WizardState {
       return {
         ...initialState,
         currentStep: state.currentStep,
+        apiSource: state.apiSource,
         documentId: action.meta.documentId,
         uploadedFile: {
           name: action.meta.filename,
@@ -96,6 +101,10 @@ function reducer(state: WizardState, action: Action): WizardState {
       return { ...state, fieldMappings: action.mappings, ...clearAfterMapping };
     case "mappingsSaved":
       return { ...state, mappingsSaved: true, mappingValidation: action.validation };
+    case "setApiSource":
+      // New data source: refetch its data, and anything validated or rendered against the old one is stale.
+      if (action.source === state.apiSource) return state;
+      return { ...state, apiSource: action.source, apiData: null, mappingValidation: null, ...clearAfterMapping };
     case "setApiData":
       return { ...state, apiData: action.data };
     case "previewed":

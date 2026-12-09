@@ -14,7 +14,7 @@ from . import storage
 from .extraction import extract
 from .generation import generate
 from .mapping import validate
-from .mock_data import mock_api_response
+from . import mock_sources
 
 MAX_UPLOAD_BYTES = int(os.environ.get("PDF_WIZARD_MAX_UPLOAD_MB", "50")) * 1024 * 1024
 
@@ -54,10 +54,34 @@ def health() -> dict[str, str]:
     return {"status": "ok", "pymupdf": fitz.VersionBind}
 
 
+def _mock_or_404(fn: Any, source: str | None) -> Any:
+    try:
+        return fn(source)
+    except mock_sources.UnknownSource:
+        raise HTTPException(404, f"Unknown mock data source '{source}'.") from None
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@app.get("/api/mock/sources")
+def mock_source_list() -> dict[str, Any]:
+    """Every mock GET API the mapping step can use: built-in ones plus backend/mocks/*.json."""
+    return {"sources": mock_sources.list_sources(), "default": mock_sources.DEFAULT_SOURCE}
+
+
 @app.get("/api/mock/data")
-def mock_data() -> dict[str, Any]:
+def mock_data(source: str | None = None) -> Any:
     """Mock GET API: the sample payload mappings are tested and previewed against."""
-    return mock_api_response()
+    return _mock_or_404(mock_sources.load_data, source)
+
+
+@app.get("/api/mock/schema")
+def mock_schema(source: str | None = None) -> Any:
+    """The JSON Schema shipped next to a file-based source (reference for mapping)."""
+    schema = _mock_or_404(mock_sources.load_schema, source)
+    if schema is None:
+        raise HTTPException(404, f"Mock source '{source or mock_sources.DEFAULT_SOURCE}' has no schema.")
+    return schema
 
 
 # --------------------------------------------------------------------------- step 1: upload
@@ -162,9 +186,12 @@ def save_review(document_id: str, body: ReviewBody) -> dict[str, Any]:
 
 class MappingBody(BaseModel):
     fieldMappings: list[dict[str, Any]]
+    # Which mock GET API the paths were picked from (validated against its data).
+    dataSource: str = mock_sources.DEFAULT_SOURCE
 
 
-def _mapping_config(document_id: str, mappings: list[dict[str, Any]], review: dict[str, Any]) -> dict[str, Any]:
+def _mapping_config(document_id: str, mappings: list[dict[str, Any]], review: dict[str, Any],
+                    source: str = mock_sources.DEFAULT_SOURCE) -> dict[str, Any]:
     meta = storage.read_json(document_id, "meta.json") or {}
     used = {m["fieldId"] for m in mappings} | {c["fieldId"] for m in mappings for c in m.get("columns", [])}
     return {
@@ -174,7 +201,7 @@ def _mapping_config(document_id: str, mappings: list[dict[str, Any]], review: di
         # Geometry and style of every element the mappings touch, so the config is reusable on its own.
         "elements": [e for e in review.get("selectedElements", [])
                      if e["id"] in used or e.get("classification") == "replace"],
-        "dataSource": {"method": "GET", "url": "/api/mock/data"},
+        "dataSource": {"method": "GET", "url": f"/api/mock/data?source={source}", "source": source},
         "updatedAt": storage.now_iso(),
     }
 
@@ -187,8 +214,9 @@ def get_mappings(document_id: str) -> dict[str, Any]:
 @app.put("/api/documents/{document_id}/mappings")
 def save_mappings(document_id: str, body: MappingBody) -> dict[str, Any]:
     review = _require(document_id, "review.json", "review")
-    report = validate(body.fieldMappings, review["selectedElements"], mock_api_response())
-    config = _mapping_config(document_id, body.fieldMappings, review)
+    data = _mock_or_404(mock_sources.load_data, body.dataSource)
+    report = validate(body.fieldMappings, review["selectedElements"], data)
+    config = _mapping_config(document_id, body.fieldMappings, review, body.dataSource)
     config["validation"] = {k: report[k] for k in ("valid", "errorCount", "warningCount")}
     storage.write_json(document_id, "mappings.json", config)
     return {"saved": True, "config": config, "validation": report}

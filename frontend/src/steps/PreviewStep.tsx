@@ -27,8 +27,8 @@ export function PreviewStep() {
     setRunning(true);
     setError(null);
     try {
-      setPhase("Fetching data from GET /api/mock/data");
-      const data = await api.getMockData();
+      setPhase(`Fetching data from GET ${api.mockDataUrl(state.apiSource)}`);
+      const data = await api.getMockData(state.apiSource);
       dispatch({ type: "setApiData", data });
       setPhase("Resolving JSON paths and populating the PDF");
       const res = await api.preview(state.documentId, data);
@@ -38,7 +38,7 @@ export function PreviewStep() {
     } finally {
       setRunning(false);
     }
-  }, [state.documentId, dispatch]);
+  }, [state.documentId, state.apiSource, dispatch]);
 
   React.useEffect(() => {
     if (!state.previewResult && !started.current) {

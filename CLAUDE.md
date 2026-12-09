@@ -16,7 +16,7 @@ A visual walkthrough of the internals is in `docs/how-it-works.html`, also publi
 | `npm run setup` | once: creates `backend/.venv`, installs Python and npm deps, builds `samples/sample-invoice.pdf` |
 | `npm run dev` | API on http://127.0.0.1:8000 and web on http://localhost:5173 (Vite proxies `/api`) |
 | `npm run dev:api` / `npm run dev:web` | start only one side |
-| `npm test` | backend pytest suite (14 tests, all passing) |
+| `npm test` | backend pytest suite (18 tests, all passing) |
 | `npm run build` | `tsc -b && vite build` for the frontend (passes) |
 | `npm run sample` | regenerate the sample PDF (4 pages; page 4 is a "Quotation" with an image placeholder and a striped table) |
 
@@ -33,12 +33,16 @@ backend/app/
   extraction.py   PyMuPDF get_text("dict") → flat elements; images, drawings, widgets, fonts; detectedFields; documentType
   mapping.py      resolve(jsonPath), format_value(type, format), validate() → mapped | missing | unmapped | invalid
   generation.py   build_plan → fill widgets → text-only redaction → images → overlays → table expansion
-  mock_data.py    the only static data (invoice JSON + generated logo PNG)
-backend/tests/    test_api.py (every endpoint + round trip), test_tables_images.py (rows, images, ₹, overflow)
+  mock_data.py    built-in "invoice" mock (invoice JSON + generated logo PNG)
+  mock_sources.py registry of mock GET APIs: built-ins + every backend/mocks/<id>.json (+ optional <id>.schema.json)
+backend/mocks/   file-based mock sources, e.g. commercial_evaluation.json + commercial_evaluation.schema.json
+backend/tests/    test_api.py (every endpoint + round trip), test_tables_images.py (rows, images, ₹, overflow),
+                  test_mock_sources.py (listing, data/schema, discovery, validation against the chosen source)
 frontend/src/
   state/wizard.tsx         reducer + context; persisted to localStorage key "pdf-mapping-wizard:v1"
   lib/types.ts, api.ts     shared types and the fetch client
   lib/fields.ts            syncMappings(): review.json → mapping list
+  lib/schema.ts            schemaInfo(schema, "a.b[].c") → type/title/description ($ref, anyOf, items)
   steps/*Step.tsx          one component per step (Mapping 599 lines, Review 518: the biggest)
   components/pdf/          PdfPage (canvas + overlay(scale) render prop), PdfViewer
   components/wizard/       Stepper, StepShell, StartOver (restart same PDF / full reset)
@@ -68,6 +72,20 @@ frontend/src/
    - Generate returns 422 unless validation is clean.
 
 Wire-format invariants: the API routes, the JSON shapes in `lib/types.ts`, the ids, the five classification names and the localStorage key. If the state shape changes, migrate the stored state instead of breaking it.
+
+## Mock data sources
+
+- `GET /api/mock/sources` → `{sources:[{id,title,description,hasSchema,builtin}], default:"invoice"}`
+- `GET /api/mock/data?source=<id>` (no `source` = invoice) and `GET /api/mock/schema?source=<id>` (404 if none)
+- Add a source by dropping `backend/mocks/<id>.json` (id: letters, digits, `_`, `-`) and optionally `<id>.schema.json`.
+  - Files are read per request, so no restart is needed.
+  - The schema's `title` and `description` become the source's name and description.
+  - The folder can be moved with `PDF_WIZARD_MOCK_DIR`.
+- The frontend keeps the choice in `state.apiSource` (persisted; old stored state defaults to "invoice"; kept on restart and new upload).
+  - Changing it refetches `apiData` and clears the saved, validated and preview state. JSON paths are kept.
+- `PUT /mappings` takes `dataSource` and validates against that source's data. The saved config records `dataSource.source`.
+- In Mapping, a "Data source" select plus Data/Schema tabs. With a schema, each explorer row shows its schema type (violet), with the title and description in the tooltip.
+- The commercial_evaluation image URLs use `images.example.test` (unresolvable), so image fields mapped to them render with a warning until real URLs or data URIs are used.
 
 ## Generation internals (generation.py)
 
@@ -101,11 +119,12 @@ Wire-format invariants: the API routes, the JSON shapes in `lib/types.ts`, the i
 - Table rows are added in the template's design, with no overlap and the footer anchored.
 - The image fills the placeholder.
 - ₹ renders through the font fallback.
+- Multiple mock data sources with schema hints (commercial_evaluation verified end to end: map → save valid → preview).
 
 **Known limits:**
 - Row expansion only works on rotation-0 pages, with one expansion per page.
 - Template text that already shows ■ (a glyph missing from its font) only changes if it's marked `replace`.
-- The API is the mock endpoint only. There's no UI yet to enter a real API URL or headers.
+- Data comes from mock sources only (built-in invoice + backend/mocks/*.json). There's no UI yet for a real API URL or headers.
 
 **Next: UX redesign (a new session).** Goals:
 - A friendlier, clearer flow.

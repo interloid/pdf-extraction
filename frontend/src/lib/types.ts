@@ -88,6 +88,15 @@ export interface ExtractionResult {
   warnings: string[];
 }
 
+/** A mock GET API the mapping step can read from (GET /api/mock/sources). */
+export interface MockSource {
+  id: string;
+  title: string;
+  description: string;
+  hasSchema: boolean;
+  builtin: boolean;
+}
+
 export type Classification = "static" | "replace" | "dynamic" | "table" | "ignore";
 
 export interface SelectedElement {

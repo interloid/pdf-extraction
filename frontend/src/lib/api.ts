@@ -1,4 +1,4 @@
-import type {
+import type { MockSource,
   DocumentMeta,
   ExtractionResult,
   Mapping,
@@ -84,11 +84,16 @@ export const api = {
       `/api/documents/${id}/review`,
       json("PUT", { selectedElements, reviewed }),
     ),
-  getMockData: () => request<Record<string, unknown>>("/api/mock/data"),
-  saveMappings: (id: string, fieldMappings: Mapping[]) =>
+  getMockSources: () => request<{ sources: MockSource[]; default: string }>("/api/mock/sources"),
+  mockDataUrl: (source: string) => `/api/mock/data?source=${encodeURIComponent(source)}`,
+  getMockData: (source = "invoice") =>
+    request<Record<string, unknown>>(`/api/mock/data?source=${encodeURIComponent(source)}`),
+  getMockSchema: (source: string) =>
+    request<Record<string, unknown>>(`/api/mock/schema?source=${encodeURIComponent(source)}`),
+  saveMappings: (id: string, fieldMappings: Mapping[], dataSource = "invoice") =>
     request<{ saved: boolean; validation: ValidationReport }>(
       `/api/documents/${id}/mappings`,
-      json("PUT", { fieldMappings }),
+      json("PUT", { fieldMappings, dataSource }),
     ),
   mappingDownloadUrl: (id: string) => `/api/documents/${id}/mappings/download`,
   preview: (id: string, apiData: unknown) =>

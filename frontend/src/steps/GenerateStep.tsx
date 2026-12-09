@@ -24,7 +24,7 @@ export function GenerateStep() {
     setRunning(true);
     setError(null);
     try {
-      const data = state.apiData ?? (await api.getMockData());
+      const data = state.apiData ?? (await api.getMockData(state.apiSource));
       const res = await api.generate(state.documentId, data);
       setReport(res.render);
       dispatch({ type: "generated", url: `${res.generatedPdfUrl}?t=${Date.now()}` });
@@ -33,7 +33,7 @@ export function GenerateStep() {
     } finally {
       setRunning(false);
     }
-  }, [state.documentId, state.apiData, dispatch]);
+  }, [state.documentId, state.apiData, state.apiSource, dispatch]);
 
   React.useEffect(() => {
     if (!state.generatedPdfUrl && !started.current) {

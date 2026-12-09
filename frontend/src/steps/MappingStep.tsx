@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  AlertCircle, Braces, Calendar, CheckSquare, ChevronDown, ChevronRight, Download, Hash, Image as ImageIcon, Link2, List, Save, Search, Table2, ToggleLeft, Type, Unlink, X,
+  AlertCircle, Braces, Calendar, Database, FileJson, CheckSquare, ChevronDown, ChevronRight, Download, Hash, Image as ImageIcon, Link2, List, Save, Search, Table2, ToggleLeft, Type, Unlink, X,
 } from "lucide-react";
 import { StepShell } from "@/components/wizard/StepShell";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,10 +12,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
 import { EmptyState } from "@/components/ui/empty-state";
 import { api } from "@/lib/api";
-import { RawJsonPanel } from "@/components/JsonViewer";
+import { JsonViewer, RawJsonPanel } from "@/components/JsonViewer";
+import { childPattern, schemaInfo, type JsonSchema } from "@/lib/schema";
 import { syncMappings } from "@/lib/fields";
 import { buildTree, jsonKind, previewValue, resolvePath, type JsonKind, type JsonNode } from "@/lib/json";
-import type { FieldFormat, FieldMapping, FieldType, Mapping, TableColumn, TableMapping } from "@/lib/types";
+import type { FieldFormat, FieldMapping, FieldType, Mapping, MockSource, TableColumn, TableMapping } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useWizard } from "@/state/wizard";
 
@@ -42,16 +43,52 @@ export function MappingStep() {
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
+  const [sources, setSources] = React.useState<MockSource[] | null>(null);
+  const [sourcesError, setSourcesError] = React.useState<string | null>(null);
+  const [schema, setSchema] = React.useState<JsonSchema | null>(null);
+  const [explorerView, setExplorerView] = React.useState<"data" | "schema">("data");
+
+  const source = state.apiSource;
+  const sourceInfo = sources?.find((s) => s.id === source);
+  const sourceRef = React.useRef(source);
+  sourceRef.current = source;
+
+  // Which mock GET APIs exist (built-in + backend/mocks/*.json). A stored source that is gone falls back to the default.
+  React.useEffect(() => {
+    api.getMockSources()
+      .then((r) => {
+        setSources(r.sources);
+        if (!r.sources.some((s) => s.id === sourceRef.current)) dispatch({ type: "setApiSource", source: r.default });
+      })
+      .catch((e: Error) => setSourcesError(e.message));
+  }, [dispatch]);
+
+  // The source's JSON Schema, when it ships one, is a reference: types and titles in the explorer, and a Schema tab.
+  const hasSchema = !!sourceInfo?.hasSchema;
+  React.useEffect(() => {
+    setSchema(null);
+    if (!hasSchema) {
+      setExplorerView("data");
+      return;
+    }
+    let cancelled = false;
+    api.getMockSchema(source).then((s) => !cancelled && setSchema(s)).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [source, hasSchema]);
 
   // Mock GET API data drives the explorer (and path validation on save).
   const loadData = React.useCallback(() => {
+    const wanted = source;
     setLoadingData(true);
     setDataError(null);
-    api.getMockData()
-      .then((data) => dispatch({ type: "setApiData", data }))
-      .catch((e: Error) => setDataError(e.message))
+    api.getMockData(wanted)
+      // Ignore a late answer for a source the user already switched away from.
+      .then((data) => sourceRef.current === wanted && dispatch({ type: "setApiData", data }))
+      .catch((e: Error) => sourceRef.current === wanted && setDataError(e.message))
       .finally(() => setLoadingData(false));
-  }, [dispatch]);
+  }, [dispatch, source]);
   React.useEffect(() => {
     if (state.apiData === null) loadData();
   }, [state.apiData, loadData]);
@@ -131,7 +168,7 @@ export function MappingStep() {
     setSaving(true);
     setSaveError(null);
     try {
-      const res = await api.saveMappings(state.documentId, mappings);
+      const res = await api.saveMappings(state.documentId, mappings, source);
       dispatch({ type: "mappingsSaved", validation: res.validation });
     } catch (e) {
       setSaveError((e as Error).message);
@@ -152,6 +189,8 @@ export function MappingStep() {
     }
     return buildTree(data);
   }, [data, activeTable]);
+  // Absolute pattern of the explorer root, so schema lookups work inside a table's item view too.
+  const explorerBase = activeTable?.jsonPath ? `${activeTable.jsonPath}[]` : "";
 
   const fields = mappings.filter((m): m is FieldMapping => m.kind === "field");
   const tables = mappings.filter((m): m is TableMapping => m.kind === "table");
@@ -333,13 +372,50 @@ export function MappingStep() {
             <CardHeader className="pb-1">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="text-base">JSON explorer</CardTitle>
-                <Badge variant="outline" className="font-mono">GET /api/mock/data</Badge>
+                <Badge variant="outline" className="max-w-[60%] truncate font-mono" title={`GET ${api.mockDataUrl(source)}`}>
+                  GET {api.mockDataUrl(source)}
+                </Badge>
               </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label htmlFor="api-source" className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-sm">
+                  <Database className="size-4" /> Data source
+                </label>
+                <div className="min-w-48 flex-1">
+                  <NativeSelect id="api-source" className="h-8" value={source}
+                    onChange={(e) => dispatch({ type: "setApiSource", source: e.target.value })}>
+                    {(sources ?? [{ id: source, title: source } as MockSource]).map((s) => (
+                      <option key={s.id} value={s.id}>{s.title}</option>
+                    ))}
+                  </NativeSelect>
+                </div>
+                {hasSchema && (
+                  <div className="inline-flex rounded-md border p-0.5 text-xs" role="group" aria-label="Explorer view">
+                    {(["data", "schema"] as const).map((v) => (
+                      <button key={v} onClick={() => setExplorerView(v)} aria-pressed={explorerView === v}
+                        className={cn("flex items-center gap-1 rounded px-2.5 py-1 font-medium capitalize",
+                          explorerView === v ? "bg-neutral-900 text-white" : "text-muted-foreground hover:bg-neutral-100")}>
+                        {v === "data" ? <Braces className="size-3.5" /> : <FileJson className="size-3.5" />} {v}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {sourcesError && <p className="text-xs text-red-600">Could not list data sources: {sourcesError}</p>}
+              {sourceInfo && (
+                <p className="text-muted-foreground text-xs">
+                  {sourceInfo.description}
+                  {hasSchema && " · Types and descriptions from its JSON Schema are shown next to each property."}
+                </p>
+              )}
               <CardDescription>
                 {target ? <TargetHint target={target} mappings={mappings} /> : "Select a PDF field first, then pick a property here."}
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
+              {explorerView === "schema" ? (
+                schema ? <JsonViewer data={schema} filename={`${source}.schema.json`} maxHeight="58vh" />
+                  : <div className="flex h-40 items-center justify-center"><Spinner /></div>
+              ) : <>
               <div className="relative">
                 <Search className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
                 <Input className="pl-8" placeholder="Search JSON paths, e.g. customer.name" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -356,9 +432,10 @@ export function MappingStep() {
                 )}
                 {explorerRoot && (
                   <TreeNode node={explorerRoot} depth={0} search={search.trim().toLowerCase()} target={target}
-                    onPick={(n) => target && assign(target, n)} />
+                    schema={schema} abs={explorerBase} onPick={(n) => target && assign(target, n)} />
                 )}
               </div>
+              </>}
             </CardContent>
           </Card>
         </div>
@@ -368,7 +445,8 @@ export function MappingStep() {
           sources={[
             { label: "Field mappings", data: mappings, filename: "field-mappings.json" },
             { label: "Validation", data: validation, filename: "mapping-validation.json" },
-            { label: "Mock API response", data: data, filename: "mock-api-response.json" },
+            { label: "Mock API response", data: data, filename: `${source}.json` },
+            ...(schema ? [{ label: "API schema", data: schema, filename: `${source}.schema.json` }] : []),
           ]} />
       )}
     </StepShell>
@@ -548,10 +626,14 @@ function matches(node: JsonNode, q: string): boolean {
   return node.children.some((c) => matches(c, q));
 }
 
-function TreeNode({ node, depth, search, target, onPick }: {
+function TreeNode({ node, depth, search, target, onPick, schema, abs }: {
   node: JsonNode; depth: number; search: string; target: Target | null; onPick: (n: JsonNode) => void;
+  /** JSON Schema of the source (optional) and this node's absolute pattern, e.g. "comparable_sales[].price". */
+  schema: JsonSchema | null; abs: string;
 }) {
   const [open, setOpen] = React.useState(depth < 2);
+  const info = React.useMemo(() => (schema && depth > 0 ? schemaInfo(schema, abs) : null), [schema, abs, depth]);
+  const childAbs = (c: JsonNode) => childPattern(abs, node.kind === "array", c.key);
   if (!matches(node, search)) return null;
   const container = node.kind === "object" || node.kind === "array";
   const pickable = !!target && (target.kind === "table" ? node.kind === "array" : !container) && depth > 0;
@@ -560,7 +642,8 @@ function TreeNode({ node, depth, search, target, onPick }: {
   if (depth === 0) {
     return (
       <div>
-        {node.children.map((c) => <TreeNode key={c.path + c.key} node={c} depth={1} search={search} target={target} onPick={onPick} />)}
+        {node.children.map((c) => <TreeNode key={c.path + c.key} node={c} depth={1} search={search} target={target} onPick={onPick}
+          schema={schema} abs={childAbs(c)} />)}
       </div>
     );
   }
@@ -574,7 +657,7 @@ function TreeNode({ node, depth, search, target, onPick }: {
         className={cn("group flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1",
           pickable ? "hover:bg-sky-100" : "hover:bg-neutral-100")}
         style={{ paddingLeft: 6 + (depth - 1) * 14 }}
-        title={node.path}
+        title={[node.path, info?.title && info.title !== node.key ? info.title : null, info?.type, info?.description].filter(Boolean).join("\n")}
       >
         {container ? (
           <button onClick={(e) => { e.stopPropagation(); setOpen(!open); }} className="text-muted-foreground" aria-label="Toggle">
@@ -586,12 +669,16 @@ function TreeNode({ node, depth, search, target, onPick }: {
         <span className="text-muted-foreground min-w-0 flex-1 truncate">
           {node.kind === "array" ? `[${node.length}]` : container ? "" : previewValue(node.value)}
         </span>
-        <span className="text-muted-foreground hidden text-[10px] group-hover:inline">{node.kind}</span>
+        {info ? (
+          <span className="max-w-40 shrink-0 truncate font-sans text-[11px] text-violet-700">{info.type}</span>
+        ) : (
+          <span className="text-muted-foreground hidden text-[10px] group-hover:inline">{node.kind}</span>
+        )}
         {pickable && <Link2 className="size-3.5 text-sky-600 opacity-0 group-hover:opacity-100" />}
       </div>
       {container && expanded && node.children.map((c) => (
         <TreeNode key={c.path + c.key} node={c} depth={depth + 1} search={search}
-          target={node.kind === "array" ? null : target} onPick={onPick} />
+          target={node.kind === "array" ? null : target} onPick={onPick} schema={schema} abs={childAbs(c)} />
       ))}
     </div>
   );
