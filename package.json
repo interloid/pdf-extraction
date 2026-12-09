@@ -1,0 +1,16 @@
+{
+  "name": "pdf-mapping-wizard",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Six-step PDF extraction and JSON mapping wizard (React + FastAPI)",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev": "node scripts/dev.mjs",
+    "dev:api": "node scripts/dev.mjs --api-only",
+    "dev:web": "node scripts/dev.mjs --web-only",
+    "test": "node scripts/backend.mjs -m pytest",
+    "build": "npm --prefix frontend run build",
+    "sample": "node scripts/backend.mjs tools/make_sample_pdf.py"
+  },
+  "engines": { "node": ">=20" }
+}
