@@ -4,504 +4,627 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PDF Mapping Wizard — Under the Hood</title>
-<meta name="claude:search" content="A visual explainer of a PDF template wizard: diagrams show how an uploaded PDF is parsed into JSON elements, reviewed, mapped to fields of a JSON API response and regenerated as a filled PDF. Interactive figures demonstrate table row expansion and image placement modes. Reads like an engineering blueprint or architecture walkthrough.">
+<meta name="claude:search" content="A visual explainer of a PDF template wizard: large diagrams show how an uploaded PDF is parsed into extraction JSON, narrowed into review JSON, joined to fields of a JSON API response by element id and JSON path, and regenerated as a filled PDF. Interactive figures demonstrate table row expansion and image placement modes. Reads like an engineering architecture walkthrough.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
-/* VOICE: a calm engineering walkthrough — precise, plain, every claim traceable to the code.
-   IDEA: an atlas plate of the data's journey: one shared axis, the PDF travelling left to right.
-   PICTURE: the six-step pipeline with the files each step writes; per-step mechanism figures.
-   COLOUR and TYPE: deep sea ground, sky lines, white text, signal pink for "the thing that changes". Hanken Grotesk.
-   LAYOUT: tall hero strip, then one strip per step on the same axis, text left and figure right. */
-:root{color-scheme:dark;--bg:#0a2540;--deep:#071b30;--panel:#0e3058;--ink:#fff;--mute:#a9c3db;--sky:#8fd3ff;--pink:#ff5c8a;--line:rgba(143,211,255,.38)}
-:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+/* VOICE: a calm engineering walkthrough; every claim traceable to the code.
+   IDEA: follow one element (id p0-b6-l0-s0) on its journey from PDF span to drawn value.
+   PICTURE: full-width, high-contrast diagrams; the shared id is always pink, JSON paths always blue.
+   COLOUR and TYPE: white paper / night navy, ink text, blue for data flow, pink for the thing that changes. Hanken Grotesk.
+   LAYOUT: centred intros, full-width figure cards, generous vertical space between bands. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f4f7fb,#0a1424);--alt:light-dark(#e8eef7,#0d1b31);--card:light-dark(#fff,#101f37);--soft:light-dark(#eef3fa,#172b4d);
+--ink:light-dark(#0b1a33,#eef3fb);--mute:light-dark(#46566f,#aebdd3);--line:light-dark(#d3dcea,#27406a);--line2:light-dark(#8ea3c2,#4a6ea6);
+--blue:light-dark(#1d5bff,#7fb0ff);--pink:light-dark(#d42a68,#ff7fab);--green:light-dark(#0b8a4c,#5be09a);--red:light-dark(#b42318,#ff8f85)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
-.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
-.wrap{max-width:1240px;margin:0 auto}
-h1{font-weight:300;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px;text-wrap:balance}
-h2{font-weight:600;font-size:clamp(26px,3vw,34px);line-height:1.1;margin:0 0 12px;text-wrap:balance}
-h3{font-size:17px;margin:22px 0 6px;color:var(--sky);font-weight:600}
-p{margin:0 0 12px;max-width:68ch}.lead{font-size:18px;color:var(--mute);max-width:72ch}
-.mute{color:var(--mute)}.pink{color:var(--pink)}.sky{color:var(--sky)}
-nav.scroll{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;padding:10px max(5vw,16px);background:var(--deep);border-bottom:1px solid var(--line)}
-nav a{flex:none;color:var(--ink);text-decoration:none;padding:10px 14px;border-radius:999px;border:1px solid var(--line);font-size:14px;min-height:44px;display:flex;align-items:center}
-nav a:hover,nav a:focus-visible{background:var(--panel);outline:2px solid var(--sky);outline-offset:1px}
-@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
-html{scroll-padding-top:72px;scroll-behavior:smooth}
-svg.d{width:100%;height:auto;display:block;color:var(--ink);font-family:"Hanken Grotesk",sans-serif}
-figure{margin:0}figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:70ch}
-.hero-fig{margin-top:26px;background:var(--deep);border:1px solid var(--line);border-radius:14px;padding:clamp(10px,2vw,22px)}
-.step{border-top:1px solid var(--line)}
-.step:nth-child(even){background:var(--deep)}
-.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(20px,3vw,44px);align-items:start}
-@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
-.num{display:inline-flex;width:38px;height:38px;border-radius:50%;border:1.5px solid var(--sky);align-items:center;justify-content:center;color:var(--sky);font-weight:700;margin-bottom:10px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
-.code{position:relative;margin-top:14px}
-.code pre{background:#04121f;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:0;font:13px/1.55 "JetBrains Mono",monospace;color:#d8ecff;max-height:360px;overflow:auto}
-.code .k{color:var(--sky)}.code .s{color:#b9f6ca}.code .n{color:#ffd28f}.code .c{color:#7d97b0}
-.copy{position:absolute;top:8px;right:8px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:600 13px "Hanken Grotesk";cursor:pointer;min-height:36px}
-.copy:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
-.codelabel{font-size:13px;color:var(--mute);margin:16px 0 -6px}
-ul.tight{margin:0 0 12px;padding-left:20px}ul.tight li{margin:4px 0;max-width:66ch}
-table{border-collapse:collapse;width:100%;font-size:15px}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--sky);font-weight:600}
-code{font-family:"JetBrains Mono",monospace;font-size:.88em;color:#d8ecff;overflow-wrap:anywhere}
-.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 12px}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
-.seg button{background:transparent;color:var(--ink);border:0;padding:0 16px;min-height:44px;font:600 14px "Hanken Grotesk";cursor:pointer}
-.seg button[aria-pressed=true]{background:var(--sky);color:#06213b}
-input[type=range]{accent-color:var(--pink);width:200px;height:44px}
-.pill{font-size:13px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute)}
-.fig{position:relative}
-@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--sky)}.stack td:empty{display:none}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}html{scroll-behavior:auto}}
-.flow{stroke-dasharray:6 6;animation:dash 1.4s linear infinite}@keyframes dash{to{stroke-dashoffset:-24}}
+html{scroll-padding-top:80px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.65 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(56px,7vw,112px) clamp(16px,5vw,72px)}
+.band.alt{background:var(--alt)}
+.wrap{max-width:1640px;margin:0 auto}
+.intro{max-width:940px;margin:0 auto clamp(28px,4vw,48px);text-align:center}
+.intro p{margin-inline:auto}
+h1{font-weight:700;font-size:clamp(34px,5vw,52px);line-height:1.08;margin:0 0 18px;text-wrap:balance;letter-spacing:-.01em}
+h2{font-weight:700;font-size:clamp(28px,3.4vw,40px);line-height:1.12;margin:0 0 14px;text-wrap:balance}
+h3{font-size:19px;margin:0 0 8px;font-weight:700}
+p{margin:0 0 14px;max-width:72ch}
+.lead{font-size:clamp(17px,1.6vw,20px);color:var(--mute)}
+.mute{color:var(--mute)}.pink{color:var(--pink)}.blue{color:var(--blue)}.green{color:var(--green)}.red{color:var(--red)}
+.kicker{display:inline-block;font-weight:700;color:var(--blue);margin-bottom:10px;font-size:15px}
+nav.scroll{display:flex;gap:8px;overflow-x:auto;padding:12px clamp(16px,5vw,72px);background:var(--card);border-block:1px solid var(--line)}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;padding:0 16px;border-radius:999px;border:1px solid var(--line);font-size:15px;font-weight:500;min-height:44px;display:flex;align-items:center}
+nav.scroll a:hover{border-color:var(--blue);color:var(--blue)}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5;justify-content:center}}
+.figcard{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:clamp(16px,3vw,40px);box-shadow:0 1px 2px rgba(10,30,60,.05),0 12px 32px rgba(10,30,60,.06)}
+.figscroll{overflow-x:auto}
+.figscroll svg{min-width:820px}
+figure{margin:0}
+figcaption{font-size:16px;color:var(--mute);margin:18px auto 0;max-width:80ch;text-align:center}
+svg.d{width:100%;height:auto;display:block;font:15px "Hanken Grotesk",sans-serif;fill:var(--ink)}
+svg.d .bx{fill:var(--card);stroke:var(--line2);stroke-width:1.5}
+svg.d .bs{fill:var(--soft);stroke:var(--line2);stroke-width:1.5}
+svg.d .bb{stroke:var(--blue);stroke-width:2.5}
+svg.d .bp{stroke:var(--pink);stroke-width:2.5}
+svg.d .dash{stroke-dasharray:6 5}
+svg.d .tm{fill:var(--mute)}svg.d .tb{fill:var(--blue)}svg.d .tp{fill:var(--pink)}svg.d .tg{fill:var(--green)}svg.d .tr{fill:var(--red)}
+svg.d .ln{stroke:var(--ink);fill:none;stroke-width:1.6}
+svg.d .lm{stroke:var(--line2);fill:none;stroke-width:1.5}
+svg.d .lb{stroke:var(--blue);fill:none;stroke-width:2.2}
+svg.d .lp{stroke:var(--pink);fill:none;stroke-width:2.2}
+svg.d .lg{stroke:var(--green);fill:none;stroke-width:2}
+svg.d .fi{fill:var(--ink)}svg.d .fb{fill:var(--blue)}svg.d .fp{fill:var(--pink)}svg.d .fn{fill:none}
+svg.d .mono{font-family:"JetBrains Mono",monospace;font-size:14px}
+svg.d .b{font-weight:700}svg.d .sm{font-size:13px}svg.d .lg2{font-size:18px}
+svg.d .strike{text-decoration:line-through}
+.cols2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:clamp(20px,3vw,36px);margin-top:clamp(24px,3vw,40px);align-items:start}
+.cols3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:24px;margin-top:32px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(18px,2.4vw,28px)}
+.card p:last-child,.card ul:last-child{margin-bottom:0}
+ul.tight,ol.tight{margin:0 0 14px;padding-left:22px}ul.tight li,ol.tight li{margin:6px 0}
+.code{position:relative}
+.codelabel{font-size:15px;font-weight:600;margin:0 0 8px}
+.code pre{background:#0b1526;border:1px solid #23395e;border-radius:14px;padding:18px 20px;margin:0;font:14px/1.6 "JetBrains Mono",monospace;color:#dbe7ff;max-height:440px;overflow:auto}
+.code .k{color:#8ec5ff}.code .s{color:#b6f3c8}.code .n{color:#ffd59a}.code .c{color:#8296b3}
+.code .id{background:#ff4f8f;color:#fff;border-radius:4px;padding:0 3px}
+.code .jp{background:#2d6bff;color:#fff;border-radius:4px;padding:0 3px}
+.copy{position:absolute;top:10px;right:10px;background:#1b2d4f;color:#fff;border:1px solid #3a5585;border-radius:10px;padding:0 14px;min-height:38px;font:600 14px "Hanken Grotesk";cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;padding:14px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;color:var(--mute);font-size:15px}
+code{font-family:"JetBrains Mono",monospace;font-size:.86em;background:var(--soft);padding:1px 6px;border-radius:6px;overflow-wrap:anywhere}
+.chip{display:inline-block;padding:2px 12px;border-radius:999px;font-weight:700;font-size:14px;border:1.5px solid currentColor}
+.controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:center;margin:0 0 20px}
+.seg{display:inline-flex;border:1.5px solid var(--line2);border-radius:999px;overflow:hidden;background:var(--card)}
+.seg button{background:transparent;color:var(--ink);border:0;padding:0 18px;min-height:44px;font:600 15px "Hanken Grotesk";cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--blue);color:#fff}
+input[type=range]{accent-color:var(--pink);width:240px;height:44px}
+.pill{font-size:15px;font-weight:600;padding:6px 14px;border-radius:999px;background:var(--soft);color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:10px 22px;justify-content:center;margin-top:18px;font-size:15px}
+.legend span::before{content:"";display:inline-block;width:14px;height:14px;border-radius:4px;margin-right:8px;vertical-align:-2px;background:var(--c)}
+footer{font-size:15px}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:12px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:8em;margin-inline-start:-8.5em;color:var(--mute);font-weight:600}}
+.trace{margin-top:clamp(28px,4vw,48px)}
+.tstep{display:grid;grid-template-columns:56px minmax(0,1fr) minmax(0,1.2fr);gap:clamp(16px,2.6vw,36px);padding:clamp(24px,3vw,40px) 0;border-top:1px solid var(--line);align-items:start}
+.tnum{width:48px;height:48px;border-radius:50%;background:var(--blue);color:#fff;font-weight:700;font-size:20px;display:flex;align-items:center;justify-content:center}
+@media(max-width:900px){.tstep{grid-template-columns:48px minmax(0,1fr)}.tstep .code{grid-column:1/-1}}
+.flow{stroke-dasharray:7 7;animation:dash 1.4s linear infinite}@keyframes dash{to{stroke-dashoffset:-28}}
+@media(prefers-reduced-motion:reduce){.flow{animation:none}html{scroll-behavior:auto}}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/></marker>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--blue)"/></marker>
+<marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--pink)"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--line2)"/></marker>
+</defs></svg>
+
 <header class="band"><div class="wrap">
+<div class="intro">
 <h1>How a PDF becomes data, and data becomes a PDF again</h1>
-<p class="lead">The wizard reads every word, box, image and form field of a template PDF and turns them into JSON. You decide which pieces change and which JSON field from the API feeds each one. Then the backend rewrites the original file in place, so the template keeps its design.</p>
-<div class="hero-fig"><figure>
-<svg class="d" viewBox="0 0 1180 340" role="img" aria-label="Six steps from left to right. Each step calls one backend endpoint and writes one file into the document's storage folder. The mock GET API feeds the Mapping, Preview and Generate steps.">
-<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
-<marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker></defs>
-<text x="14" y="58" font-size="12" fill="#a9c3db">Browser: React wizard + PDF.js viewer</text>
-<rect x="700" y="4" width="270" height="36" rx="8" fill="none" stroke="#ff5c8a" stroke-width="1.5"/>
-<text x="835" y="27" font-size="13" text-anchor="middle" fill="#ff5c8a">GET /api/mock/data · sample JSON</text>
-<path d="M760 40V68M886 40V68M940 40Q1030 50 1060 68" stroke="#ff5c8a" stroke-width="1.5" fill="none" marker-end="url(#ap)"/>
+<p class="lead">The wizard reads every word, box, image and form field of a template PDF as JSON. You mark what changes and connect each piece to a field of an API response. The backend then edits the original file in place, so the design stays exactly as it was.</p>
+</div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 372" role="img" aria-label="Six steps from left to right. Each calls one endpoint and writes one file into the document's storage folder. The GET API feeds Mapping, Preview and Generate.">
+<text x="14" y="68" class="tm b sm">IN THE BROWSER · React + PDF.js</text>
+<rect x="624" y="6" width="572" height="44" rx="10" class="bx bp"/>
+<text x="910" y="34" text-anchor="middle" class="tp b">GET /api/mock/data · the API response (JSON)</text>
+<path d="M698 50v28M896 50v28M1094 50v28" class="lp" marker-end="url(#ap)"/>
 <g id="nodes"></g>
-<text x="14" y="194" font-size="12" fill="#a9c3db">FastAPI: one endpoint per step</text>
-<rect x="14" y="282" width="1152" height="46" rx="10" fill="#0e3058" stroke="#8fd3ff" stroke-opacity=".5"/>
-<text x="590" y="304" font-size="14" text-anchor="middle" font-weight="600">backend/storage/{documentId}/</text>
-<text x="590" y="320" font-size="12" text-anchor="middle" fill="#a9c3db">One folder per upload. Each step reads the files written before it, so any step can be re-run.</text>
-</svg>
-<figcaption>Each step calls one endpoint and writes one file, so the whole process is a chain of files: each file is the input to the next step. Press any step to jump to its diagram.</figcaption>
-</figure></div>
+<rect x="14" y="314" width="1182" height="52" rx="12" class="bs"/>
+<text x="605" y="336" text-anchor="middle" class="b">On the server (FastAPI): backend/storage/{documentId}/</text>
+<text x="605" y="356" text-anchor="middle" class="tm sm">One folder per upload. Every step reads the files written before it, so any step can be re-run.</text>
+</svg></div>
+<figcaption>Every step makes one request and writes one file, and that file is the input to the next step. Click a step to jump to its section.</figcaption></figure></div>
 </div></header>
 
 <nav class="scroll" aria-label="Sections">
-<a href="#upload">1 Upload</a><a href="#extract">2 Extract</a><a href="#review">3 Review</a><a href="#mapping">4 JSON mapping</a><a href="#generate">5–6 Preview &amp; generate</a><a href="#tables">Tables</a><a href="#images">Images</a><a href="#fonts">Fonts</a><a href="#loop">The loop</a>
+<a href="#upload">Upload</a><a href="#extract">Extract</a><a href="#to-review">Extraction → Review</a><a href="#review">Review</a><a href="#to-api">One field, end to end</a><a href="#mapping">JSON mapping</a><a href="#generate">Generate</a><a href="#tables">Tables</a><a href="#images">Images</a><a href="#fonts">Fonts</a><a href="#loop">The loop</a>
 </nav>
 
 <main>
-<!-- 1 -->
-<section class="band step" id="upload"><div class="wrap grid">
-<div>
-<span class="num">1</span><h2>Upload: get the bytes onto the server safely</h2>
-<p>The browser posts the file as <code>multipart/form-data</code>. The server rejects anything that isn't really a PDF before it saves a single byte.</p>
-<ul class="tight">
-<li>Over the size limit → <b>413</b></li>
-<li>No <code>%PDF-</code> header in the first 1 KB → <b>400</b></li>
-<li>PyMuPDF can't open it, it needs a password, or it has 0 pages → <b>400</b></li>
-</ul>
-<p>Then the server gives the upload a random <code>documentId</code>, writes <code>original.pdf</code> and <code>meta.json</code>, and returns the meta. The wizard stores that id in <code>localStorage</code>, which is why a page refresh resumes where you left off.</p>
-</div>
-<div>
-<figure><svg class="d" viewBox="0 0 600 250" role="img" aria-label="File goes from the browser through four checks to the storage folder">
-<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<rect x="10" y="80" width="110" height="80" rx="10" fill="#0e3058" stroke="#8fd3ff"/><path d="M40 98h36l14 14v34H40z" fill="none" stroke="currentColor"/><text x="65" y="150" font-size="12" text-anchor="middle">invoice.pdf</text>
-<line x1="120" y1="120" x2="168" y2="120" stroke="currentColor" marker-end="url(#a1)"/><text x="144" y="110" font-size="11" text-anchor="middle" fill="#a9c3db">POST</text>
-<g font-size="12">
-<rect x="170" y="20" width="200" height="40" rx="8" fill="none" stroke="#8fd3ff"/><text x="270" y="45" text-anchor="middle">size ≤ limit</text>
-<rect x="170" y="74" width="200" height="40" rx="8" fill="none" stroke="#8fd3ff"/><text x="270" y="99" text-anchor="middle">starts with %PDF-</text>
-<rect x="170" y="128" width="200" height="40" rx="8" fill="none" stroke="#8fd3ff"/><text x="270" y="153" text-anchor="middle">opens · no password</text>
-<rect x="170" y="182" width="200" height="40" rx="8" fill="none" stroke="#8fd3ff"/><text x="270" y="207" text-anchor="middle">page count &gt; 0</text>
-</g>
-<path d="M270 60v14M270 114v14M270 168v14" stroke="currentColor" marker-end="url(#a1)"/>
-<path d="M370 40h20M370 94h20M370 148h20M370 202h20" stroke="#ff5c8a"/><text x="396" y="44" font-size="11" fill="#ff5c8a">413</text><text x="396" y="98" font-size="11" fill="#ff5c8a">400</text><text x="396" y="152" font-size="11" fill="#ff5c8a">400</text><text x="396" y="206" font-size="11" fill="#ff5c8a">400</text>
-<path d="M270 222v14h170V150h18" fill="none" stroke="currentColor" marker-end="url(#a1)"/>
-<rect x="460" y="90" width="132" height="110" rx="10" fill="#0e3058" stroke="#8fd3ff"/>
-<text x="526" y="112" font-size="12" text-anchor="middle" font-weight="600">storage/{id}/</text>
-<text x="476" y="140" font-size="12">original.pdf</text><text x="476" y="162" font-size="12">meta.json</text>
-<text x="476" y="186" font-size="11" fill="#a9c3db">id → localStorage</text>
-</svg><figcaption>The upload passes four gates in order. A failure returns a readable error that the Upload screen shows.</figcaption></figure>
-<p class="codelabel">Response: meta.json</p>
+<!-- UPLOAD -->
+<section class="band" id="upload"><div class="wrap">
+<div class="intro"><span class="kicker">Step 1</span><h2>Upload: only real, readable PDFs get stored</h2>
+<p class="lead">The browser posts the file. The server checks it before saving anything, then gives it a random <code>documentId</code>. The wizard keeps that id in <code>localStorage</code>, which is why a page refresh resumes where you left off.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 240" role="img" aria-label="The file passes four checks in order, then is saved as original.pdf and meta.json">
+<rect x="14" y="70" width="160" height="90" rx="14" class="bs"/><path d="M68 88h34l16 16v40H68z" class="ln"/><text x="94" y="182" text-anchor="middle" class="b">invoice.pdf</text>
+<path d="M174 115h34" class="ln" marker-end="url(#ah)"/>
+<g id="gates"></g>
+<path d="M976 115h50" class="ln" marker-end="url(#ah)"/>
+<rect x="1030" y="50" width="164" height="130" rx="14" class="bx bb"/>
+<text x="1112" y="80" text-anchor="middle" class="b">storage/{id}/</text>
+<text x="1050" y="114" class="mono">original.pdf</text><text x="1050" y="140" class="mono">meta.json</text>
+<text x="1112" y="166" text-anchor="middle" class="tm sm">id → localStorage</text>
+</svg></div>
+<figcaption>If any check fails, the request stops with the error code shown in pink, and the Upload screen shows a readable message.</figcaption></figure></div>
+<div class="cols2"><div class="card"><h3>Response: <code>meta.json</code></h3><p class="mute">Also saved next to the file. Later steps read <code>pageCount</code> and <code>filename</code> from it.</p></div>
 <div class="code"><button class="copy">Copy</button><pre>{
   <span class="k">"documentId"</span>: <span class="s">"2214e99f11c34bba847af8998ada0de0"</span>,
   <span class="k">"filename"</span>: <span class="s">"sample-invoice.pdf"</span>,
   <span class="k">"size"</span>: <span class="n">18342</span>,
   <span class="k">"pageCount"</span>: <span class="n">4</span>,
   <span class="k">"uploadedAt"</span>: <span class="s">"2026-12-09T10:02:11Z"</span>
-}</pre></div>
-</div></div></section>
+}</pre></div></div>
+</div></section>
 
-<!-- 2 -->
-<section class="band step" id="extract"><div class="wrap grid">
-<div>
-<span class="num">2</span><h2>Extract: parse every page into a tree, then flatten it</h2>
-<p>PyMuPDF's <code>page.get_text("dict")</code> returns each page as <b>blocks → lines → spans</b>. A span is a run of text in one font, size and colour. Each span becomes one element, and its id records where it came from: <code>p0-b6-l0-s0</code> means page 0, block 6, line 0, span 0.</p>
-<p>The same pass also collects:</p>
-<ul class="tight">
-<li><b>images</b>: <code>get_image_info</code></li>
-<li><b>drawings</b>: rectangles, lines and fills from <code>get_drawings</code>. Later these are used to find table rows and image boxes.</li>
-<li><b>form fields</b>: <code>page.widgets()</code></li>
-<li><b>fonts</b>: <code>get_fonts</code></li>
-</ul>
-<p>pikepdf inspects the file's structure, such as AcroForm and XFA, and that feeds the <b>document type</b> guess.</p>
-<h3>Coordinates are flipped</h3>
-<p>Inside a PDF, y = 0 is the <i>bottom</i> of the page, and the page can be rotated. The extractor converts every box to <b>visual coordinates</b>: origin top-left, rotation already applied. Those are the coordinates you see in the browser, so PDF.js overlays line up exactly. At generation time the backend converts them back.</p>
-<h3>Suggestions</h3>
-<p>Heuristics flag spans that look like data, and the Review step pre-selects them:</p>
-<ul class="tight">
-<li>dates, amounts and placeholders</li>
-<li>text right after a <code>"Label:"</code> on the same line</li>
-</ul>
-</div>
-<div>
-<figure><svg class="d" viewBox="0 0 600 300" role="img" aria-label="Page splits into blocks, lines and spans; each span becomes a flat element whose id encodes its position">
-<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g font-size="12">
-<rect x="10" y="20" width="110" height="36" rx="8" fill="#0e3058" stroke="#8fd3ff"/><text x="65" y="43" text-anchor="middle">page 0</text>
-<rect x="10" y="86" width="110" height="36" rx="8" fill="#0e3058" stroke="#8fd3ff"/><text x="65" y="109" text-anchor="middle">block 6</text>
-<rect x="10" y="152" width="110" height="36" rx="8" fill="#0e3058" stroke="#8fd3ff"/><text x="65" y="175" text-anchor="middle">line 0</text>
-<rect x="10" y="218" width="110" height="36" rx="8" fill="#0e3058" stroke="#ff5c8a" stroke-width="1.5"/><text x="65" y="241" text-anchor="middle" fill="#ff5c8a">span 0</text>
+<!-- EXTRACT -->
+<section class="band alt" id="extract"><div class="wrap">
+<div class="intro"><span class="kicker">Step 2</span><h2>Extract: every page becomes a tree, and the tree becomes a list</h2>
+<p class="lead">PyMuPDF reads each page as <b>blocks → lines → spans</b>. A span is a run of text in one font, size and colour, and each span becomes one element. Its id records where it came from, so <code class="pink">p0-b6-l0-s0</code> means page 0, block 6, line 0, span 0. This page follows that one element all the way through.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 400" role="img" aria-label="Page, block, line and span nest; the span becomes a flat element. Coordinates are converted to a top-left origin.">
+<g id="tree"></g>
+<path d="M226 341h62" class="lp" marker-end="url(#ap)"/>
+<rect x="292" y="196" width="380" height="196" rx="14" class="bx bp"/>
+<text x="312" y="226" class="b tp">element (one per span)</text>
+<g class="mono"><text x="312" y="258">id   <tspan class="tp">"p0-b6-l0-s0"</tspan></text><text x="312" y="284">text "Sample item"</text><text x="312" y="310">bbox [48, 251, 104, 265]</text><text x="312" y="336">font "Helvetica"  size 10</text><text x="312" y="362">color "#000000"</text></g>
+<rect x="292" y="14" width="380" height="160" rx="14" class="bs"/>
+<text x="312" y="44" class="b">Same pass also collects</text>
+<text x="312" y="74">images: <tspan class="tm">placed pictures + boxes</tspan></text>
+<text x="312" y="100">drawings: <tspan class="tm">rectangles, lines, fills</tspan></text>
+<text x="312" y="126">form fields: <tspan class="tm">AcroForm widgets</tspan></text>
+<text x="312" y="152">fonts + structure: <tspan class="tm">pikepdf</tspan></text>
+<g transform="translate(760 14)">
+<rect width="330" height="372" rx="4" class="bx"/>
+<circle cx="0" cy="0" r="7" class="fb"/><text x="14" y="26" class="tb b">(0,0) visual: used in the app</text>
+<circle cx="0" cy="372" r="7" style="fill:var(--line2)"/><text x="14" y="360" class="tm">(0,0) inside the PDF file</text>
+<rect x="50" y="190" width="150" height="30" class="fn bp"/>
+<text x="50" y="180" class="tp sm b">x0, y0</text><text x="206" y="240" class="tp sm b">x1, y1</text>
+<path d="M300 60v90" class="lb" marker-end="url(#ab)"/><text x="290" y="110" text-anchor="end" class="tb sm">y grows down</text>
 </g>
-<path d="M65 56v28M65 122v28M65 188v28" stroke="currentColor" marker-end="url(#a2)"/>
-<path d="M120 236h40" stroke="#ff5c8a" marker-end="url(#a2)"/>
-<rect x="164" y="150" width="190" height="140" rx="10" fill="none" stroke="#ff5c8a" stroke-dasharray="4 4"/>
-<text x="176" y="172" font-size="12" font-weight="600">element</text>
-<g font-size="11" fill="#a9c3db"><text x="176" y="194">id: p0-b6-l0-s0</text><text x="176" y="212">text: "Sample item"</text><text x="176" y="230">bbox: [48, 251, 104, 265]</text><text x="176" y="248">font Helvetica · 10pt</text><text x="176" y="266">color #000000</text></g>
-<g transform="translate(380 20)">
-<rect width="200" height="260" fill="#fff" fill-opacity=".05" stroke="currentColor"/>
-<text x="6" y="16" font-size="11" fill="#8fd3ff">(0,0) visual</text><circle cx="0" cy="0" r="4" fill="#8fd3ff"/>
-<text x="6" y="252" font-size="11" fill="#a9c3db">(0,0) inside PDF</text><circle cx="0" cy="260" r="4" fill="#a9c3db"/>
-<rect x="30" y="120" width="70" height="16" fill="none" stroke="#ff5c8a" stroke-width="1.5"/>
-<text x="30" y="114" font-size="10" fill="#ff5c8a">x0,y0</text><text x="104" y="148" font-size="10" fill="#ff5c8a">x1,y1</text>
-<path d="M190 30v60" stroke="#8fd3ff" marker-end="url(#a2)"/><text x="186" y="104" font-size="10" text-anchor="end" fill="#8fd3ff">y grows down</text>
-</g>
-</svg><figcaption>Left: the nested tree is flattened into one list of elements. Right: every bbox is stored top-left-origin as [x0, y0, x1, y1] in PDF points (1/72 inch).</figcaption></figure>
-<p class="codelabel">extraction.json (trimmed to one element of each kind)</p>
+</svg></div>
+<figcaption>Left: the nested tree is flattened into one list. Right: inside the PDF, y = 0 is the bottom and pages can be rotated, so every box is converted to <b>visual</b> coordinates (top-left origin, rotation applied), the same ones PDF.js draws in the browser. They're converted back only when the PDF is generated.</figcaption></figure></div>
+<div class="cols2">
+<div class="card"><h3>What else Extract decides</h3>
+<ul class="tight"><li><b>Suggestions</b> (<code>detectedFields</code>): spans that look like data, such as dates, amounts, placeholders, or text after a <code>"Label:"</code>. Review pre-selects them.</li>
+<li><b>Document type</b>: keyword scores plus the structure, for example "Invoice · Fillable AcroForm" or "Scanned (image-based)".</li>
+<li><b>Drawings</b> are kept, because generation later uses them to find table rows and image boxes.</li></ul></div>
+<div><p class="codelabel">extraction.json, trimmed to one of each kind</p>
 <div class="code"><button class="copy">Copy</button><pre>{
-  <span class="k">"summary"</span>: { <span class="k">"totalPages"</span>: <span class="n">4</span>, <span class="k">"totalTextElements"</span>: <span class="n">96</span>, <span class="k">"documentType"</span>: <span class="s">"Invoice · Fillable AcroForm"</span> },
+  <span class="k">"summary"</span>: { <span class="k">"totalPages"</span>: <span class="n">4</span>, <span class="k">"documentType"</span>: <span class="s">"Invoice · Fillable AcroForm"</span> },
   <span class="k">"pages"</span>: [{
     <span class="k">"index"</span>: <span class="n">0</span>, <span class="k">"width"</span>: <span class="n">612</span>, <span class="k">"height"</span>: <span class="n">792</span>, <span class="k">"rotation"</span>: <span class="n">0</span>,
     <span class="k">"textElements"</span>: [{
-      <span class="k">"id"</span>: <span class="s">"p0-b6-l0-s0"</span>, <span class="k">"text"</span>: <span class="s">"Sample item"</span>,
+      <span class="k">"id"</span>: <span class="id">"p0-b6-l0-s0"</span>, <span class="k">"page"</span>: <span class="n">0</span>, <span class="k">"block"</span>: <span class="n">6</span>, <span class="k">"line"</span>: <span class="n">0</span>,
+      <span class="k">"text"</span>: <span class="s">"Sample item"</span>,
       <span class="k">"bbox"</span>: [<span class="n">48</span>, <span class="n">251.25</span>, <span class="n">103.57</span>, <span class="n">264.99</span>], <span class="k">"origin"</span>: [<span class="n">48</span>, <span class="n">262</span>],
       <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10</span>, <span class="k">"color"</span>: <span class="s">"#000000"</span>,
-      <span class="k">"flags"</span>: { <span class="k">"bold"</span>: false, <span class="k">"italic"</span>: false }
+      <span class="k">"ascender"</span>: <span class="n">0.718</span>, <span class="k">"descender"</span>: <span class="n">-0.207</span>,
+      <span class="k">"flags"</span>: { <span class="k">"bold"</span>: false, <span class="k">"italic"</span>: false }, <span class="k">"direction"</span>: [<span class="n">1</span>, <span class="n">0</span>]
     }],
-    <span class="k">"images"</span>:   [{ <span class="k">"id"</span>: <span class="s">"p0-img0"</span>, <span class="k">"bbox"</span>: [<span class="n">412</span>, <span class="n">40</span>, <span class="n">572</span>, <span class="n">100</span>] }],
-    <span class="k">"drawings"</span>: [{ <span class="k">"bbox"</span>: [<span class="n">40</span>, <span class="n">230</span>, <span class="n">572</span>, <span class="n">248</span>], <span class="k">"fill"</span>: <span class="s">"#1e3a8a"</span> }],
-    <span class="k">"formFields"</span>: [{ <span class="k">"id"</span>: <span class="s">"w-p0-x7"</span>, <span class="k">"name"</span>: <span class="s">"approved_by"</span>, <span class="k">"type"</span>: <span class="s">"text"</span> }]
+    <span class="k">"images"</span>:     [{ <span class="k">"id"</span>: <span class="s">"p0-img0"</span>, <span class="k">"bbox"</span>: [<span class="n">412</span>, <span class="n">40</span>, <span class="n">572</span>, <span class="n">100</span>] }],
+    <span class="k">"drawings"</span>:   [{ <span class="k">"bbox"</span>: [<span class="n">40</span>, <span class="n">230</span>, <span class="n">572</span>, <span class="n">248</span>], <span class="k">"fill"</span>: <span class="s">"#1e3a8a"</span> }],
+    <span class="k">"formFields"</span>: [{ <span class="k">"id"</span>: <span class="s">"w-p0-x8"</span>, <span class="k">"name"</span>: <span class="s">"approved"</span>, <span class="k">"type"</span>: <span class="s">"checkbox"</span> }]
   }],
-  <span class="k">"fonts"</span>: [{ <span class="k">"name"</span>: <span class="s">"Helvetica"</span>, <span class="k">"embedded"</span>: false }],
-  <span class="k">"detectedFields"</span>: [{ <span class="k">"elementId"</span>: <span class="s">"p0-b3-l1-s1"</span>, <span class="k">"reason"</span>: <span class="s">"label-value"</span>, <span class="k">"suggestedType"</span>: <span class="s">"date"</span> }]
-}</pre></div>
-</div></div></section>
-
-<!-- 3 -->
-<section class="band step" id="review"><div class="wrap grid">
-<div>
-<span class="num">3</span><h2>Review: tell the system what each piece is</h2>
-<p>The PDF is drawn with PDF.js, and every extracted bbox is overlaid on top of it. You click elements, or draw a box for a <b>manual field</b> where the page has no text yet, and give each one a classification. Only the selected elements are saved, together with their geometry and style, so later steps never need to re-parse the PDF.</p>
-<p>The server accepts only the five known classifications, and every element must carry a four-number bbox; anything else is rejected with <b>422</b>.</p>
+  <span class="k">"detectedFields"</span>: [{ <span class="k">"elementId"</span>: <span class="id">"p0-b6-l0-s0"</span>, <span class="k">"reason"</span>: <span class="s">"placeholder"</span>,
+                      <span class="k">"suggestedType"</span>: <span class="s">"text"</span>, <span class="k">"suggestedLabel"</span>: <span class="s">"Sample item"</span> }]
+}</pre></div></div>
 </div>
-<div>
-<table class="stack">
-<thead><tr><th>Classification</th><th>Meaning</th><th>What generation does</th></tr></thead>
-<tbody>
-<tr><td><b>static</b></td><td>Fixed text</td><td>Leaves it untouched</td></tr>
-<tr><td><b class="pink">replace</b></td><td>Fixed text you want to reword</td><td>Erases it and writes your new text in the same font</td></tr>
-<tr><td><b class="sky">dynamic</b></td><td>A value from the API</td><td>Erases the sample and writes the mapped JSON value</td></tr>
-<tr><td><b class="sky">table</b></td><td>A cell in a repeating row</td><td>Uses the row as a template, one row per array item</td></tr>
-<tr><td><b>ignore</b></td><td>Not relevant</td><td>Nothing</td></tr>
-</tbody></table>
-<p class="codelabel">review.json</p>
-<div class="code"><button class="copy">Copy</button><pre>{
-  <span class="k">"selectedElements"</span>: [
-    { <span class="k">"id"</span>: <span class="s">"p0-b6-l0-s0"</span>, <span class="k">"text"</span>: <span class="s">"Sample item"</span>, <span class="k">"page"</span>: <span class="n">0</span>,
-      <span class="k">"bbox"</span>: [<span class="n">48</span>, <span class="n">251.25</span>, <span class="n">103.57</span>, <span class="n">264.99</span>], <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10</span>,
-      <span class="k">"classification"</span>: <span class="s">"table"</span> },
-    { <span class="k">"id"</span>: <span class="s">"m-lx3k9a"</span>, <span class="k">"page"</span>: <span class="n">3</span>, <span class="k">"bbox"</span>: [<span class="n">412</span>, <span class="n">50</span>, <span class="n">572</span>, <span class="n">170</span>],
-      <span class="k">"classification"</span>: <span class="s">"dynamic"</span>, <span class="k">"manual"</span>: true }
-  ],
-  <span class="k">"reviewed"</span>: true
-}</pre></div>
-</div></div></section>
-
-<!-- 4 -->
-<section class="band step" id="mapping"><div class="wrap">
-<span class="num">4</span><h2>JSON mapping: connect API paths to places on the page</h2>
-<p class="lead">The wizard fetches the GET API, which here is the mock <code>/api/mock/data</code>, and shows its JSON tree. Each dynamic element gets a <b>jsonPath</b> and a <b>field type</b>. All table cells on one page form a <b>table mapping</b> whose path points at an array.</p>
-<figure style="margin-top:18px"><svg class="d" viewBox="0 0 1180 400" role="img" aria-label="API JSON keys on the left connect through a resolver and formatter to fields on the PDF page on the right">
-<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<rect x="10" y="10" width="330" height="380" rx="12" fill="#04121f" stroke="#8fd3ff" stroke-opacity=".5"/>
-<text x="26" y="36" font-size="13" font-weight="600" fill="#8fd3ff">GET /api/mock/data</text>
-<g font-family="JetBrains Mono,monospace" font-size="12">
-<text x="26" y="66">invoice</text><text x="46" y="88" fill="#ffd28f">number  "INV-2026-0142"</text><text x="46" y="110" fill="#ffd28f">issueDate "2026-12-01"</text>
-<text x="26" y="140">company</text><text x="46" y="162" fill="#ffd28f">name "Northwind Supplies"</text><text x="46" y="184" fill="#ff5c8a">logo "data:image/png;…"</text>
-<text x="26" y="214">items [4]</text><text x="46" y="236" fill="#b9f6ca">[0] description, quantity,</text><text x="66" y="254" fill="#b9f6ca">unitPrice, amount</text><text x="46" y="276" fill="#b9f6ca">[1] … [3]</text>
-<text x="26" y="306">approval</text><text x="46" y="328" fill="#ffd28f">approved true</text>
-<text x="26" y="358">totals</text><text x="46" y="378" fill="#ffd28f">total 2258.97</text>
-</g>
-<g font-size="12">
-<rect x="430" y="40" width="300" height="320" rx="12" fill="#0e3058" stroke="#8fd3ff"/>
-<text x="580" y="66" text-anchor="middle" font-weight="600">resolve(path) → format(type)</text>
-<g fill="#a9c3db"><text x="450" y="98">"invoice.issueDate" → date</text><text x="580" y="116" text-anchor="middle" fill="#fff">"01 Dec 2026"</text>
-<text x="450" y="150">"items" → table, per row:</text><text x="580" y="168" text-anchor="middle" fill="#fff">quantity → number, unitPrice → currency</text>
-<text x="450" y="202">"company.logo" → image</text><text x="580" y="220" text-anchor="middle" fill="#fff">base64 → PNG bytes</text>
-<text x="450" y="254">"approval.approved" → checkbox</text><text x="580" y="272" text-anchor="middle" fill="#fff">widget On / Off</text>
-<text x="450" y="306">"totals.total" → currency</text><text x="580" y="324" text-anchor="middle" fill="#fff">"$2,258.97"</text></g>
-</g>
-<path d="M300 106C380 106 380 94 430 94M300 230C380 230 380 146 430 146M300 180C380 180 380 198 430 198M300 324C380 324 380 250 430 250M300 374C380 374 380 302 430 302" fill="none" stroke="#8fd3ff" class="flow"/>
-<rect x="820" y="10" width="350" height="380" rx="6" fill="#fff" fill-opacity=".06" stroke="currentColor"/>
-<text x="836" y="34" font-size="12" fill="#a9c3db">the template PDF page</text>
-<rect x="1050" y="44" width="100" height="44" fill="none" stroke="#ff5c8a" stroke-dasharray="4 3"/><text x="1100" y="70" font-size="11" text-anchor="middle" fill="#ff5c8a">logo</text>
-<text x="840" y="110" font-size="12">Date: <tspan fill="#8fd3ff">01 Dec 2026</tspan></text>
-<rect x="840" y="134" width="310" height="20" fill="#1e3a8a"/><text x="848" y="148" font-size="11">Description · Qty · Price</text>
-<rect x="840" y="154" width="310" height="20" fill="#fff" fill-opacity=".04"/><text x="848" y="168" font-size="11" fill="#8fd3ff">Ergonomic office chair · 4 · $189.00</text>
-<rect x="840" y="174" width="310" height="20" fill="#8fd3ff" fill-opacity=".12"/><text x="848" y="188" font-size="11" fill="#8fd3ff">Standing desk frame · 2 · $349.50</text>
-<text x="848" y="210" font-size="11" fill="#a9c3db">+ 2 more rows…</text>
-<rect x="840" y="244" width="14" height="14" fill="none" stroke="currentColor"/><text x="846" y="256" font-size="12" fill="#8fd3ff">✓</text><text x="862" y="256" font-size="12">Approved</text>
-<text x="1150" y="300" font-size="12" text-anchor="end">Total: <tspan fill="#8fd3ff">$2,258.97</tspan></text>
-<path d="M730 94C780 94 780 106 838 106M730 160C780 160 780 164 838 164M730 210C900 210 960 120 1050 80M730 262C780 262 780 252 838 252M730 314C980 314 1000 300 1060 300" fill="none" stroke="#ff5c8a" marker-end="url(#a4)" stroke-width="1.3"/>
-</svg>
-<figcaption>Every path is resolved against the live response. <code>"items[0].unitPrice"</code> is split into the tokens <code>["items", 0, "unitPrice"]</code> and walked one step at a time; a missing key gives MISSING, not a crash. The field type's formatter then turns the value into the text that is drawn.</figcaption></figure>
-<div class="grid" style="margin-top:26px">
-<div>
-<h3>Validation before anything is drawn</h3>
-<p>Saving runs <code>validate()</code> against the API response. Each field ends up in one of four states:</p>
-<ul class="tight">
-<li><b>mapped</b>: the path resolves and the type fits</li>
-<li><b class="pink">missing</b>: the path is not in the response</li>
-<li><b>unmapped</b>: the field has no path</li>
-<li><b class="pink">invalid</b>: the type doesn't fit, for example an object mapped to text or "abc" mapped to a number</li>
-</ul>
-<p>Preview shows warnings. Generate refuses with 422 until there are no errors.</p>
-<h3>The saved config is portable</h3>
-<p><code>mappings.json</code> also embeds the geometry and style of every element it uses, plus the data source. You can download it as <code>&lt;name&gt;.mapping.json</code> and reuse it on its own.</p>
-</div>
-<div>
-<p class="codelabel">mappings.json (what you downloaded)</p>
-<div class="code"><button class="copy">Copy</button><pre>{
-  <span class="k">"version"</span>: <span class="n">1</span>,
-  <span class="k">"document"</span>: { <span class="k">"filename"</span>: <span class="s">"sample-invoice.pdf"</span>, <span class="k">"pageCount"</span>: <span class="n">4</span> },
-  <span class="k">"fieldMappings"</span>: [
-    { <span class="k">"kind"</span>: <span class="s">"table"</span>, <span class="k">"fieldId"</span>: <span class="s">"table-p0"</span>, <span class="k">"page"</span>: <span class="n">0</span>, <span class="k">"jsonPath"</span>: <span class="s">"items"</span>,
-      <span class="k">"clearSampleRows"</span>: true, <span class="k">"expandRows"</span>: true,
-      <span class="k">"columns"</span>: [
-        { <span class="k">"fieldId"</span>: <span class="s">"p0-b6-l0-s0"</span>, <span class="k">"jsonPath"</span>: <span class="s">"description"</span>, <span class="k">"fieldType"</span>: <span class="s">"text"</span> },
-        { <span class="k">"fieldId"</span>: <span class="s">"p0-b6-l2-s0"</span>, <span class="k">"jsonPath"</span>: <span class="s">"unitPrice"</span>, <span class="k">"fieldType"</span>: <span class="s">"currency"</span> }
-      ] },
-    { <span class="k">"kind"</span>: <span class="s">"field"</span>, <span class="k">"fieldId"</span>: <span class="s">"m-lx3k9a"</span>, <span class="k">"fieldType"</span>: <span class="s">"image"</span>,
-      <span class="k">"jsonPath"</span>: <span class="s">"company.logo"</span>,
-      <span class="k">"format"</span>: { <span class="k">"imageArea"</span>: <span class="s">"auto"</span>, <span class="k">"imageFit"</span>: <span class="s">"contain"</span> } },
-    { <span class="k">"kind"</span>: <span class="s">"field"</span>, <span class="k">"fieldId"</span>: <span class="s">"w-p0-x8"</span>, <span class="k">"source"</span>: <span class="s">"formField"</span>,
-      <span class="k">"fieldType"</span>: <span class="s">"checkbox"</span>, <span class="k">"jsonPath"</span>: <span class="s">"approval.approved"</span> }
-  ],
-  <span class="k">"elements"</span>: [ <span class="c">/* bbox, font, size, colour of every element used */</span> ],
-  <span class="k">"dataSource"</span>: { <span class="k">"method"</span>: <span class="s">"GET"</span>, <span class="k">"url"</span>: <span class="s">"/api/mock/data"</span> },
-  <span class="k">"validation"</span>: { <span class="k">"valid"</span>: true, <span class="k">"errorCount"</span>: <span class="n">0</span>, <span class="k">"warningCount"</span>: <span class="n">0</span> }
-}</pre></div>
-</div></div>
 </div></section>
 
-<!-- 5-6 -->
-<section class="band step" id="generate"><div class="wrap">
-<span class="num">5–6</span><h2>Preview and generate: the original file is edited, not redrawn</h2>
-<p class="lead">Preview and Generate run the same engine. Preview also draws coloured highlight boxes (green for mapped, blue for replaced, red for missing) and saves <code>preview.pdf</code>. Generate requires a clean validation and saves <code>generated.pdf</code>. The engine starts from <code>original.pdf</code> every time, so a render is repeatable.</p>
-<figure style="margin-top:18px"><svg class="d" viewBox="0 0 1180 300" role="img" aria-label="Eight stages of generation in order, split between PyMuPDF and pikepdf">
-<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<rect x="10" y="20" width="560" height="34" rx="8" fill="none" stroke="#8fd3ff" stroke-dasharray="4 4"/><text x="290" y="42" font-size="12" text-anchor="middle" fill="#8fd3ff">PyMuPDF (fitz)</text>
-<rect x="590" y="20" width="580" height="34" rx="8" fill="none" stroke="#ff5c8a" stroke-dasharray="4 4"/><text x="880" y="42" font-size="12" text-anchor="middle" fill="#ff5c8a">pikepdf + ReportLab</text>
-<g id="stages"></g>
-</svg>
-<figcaption>Stage 1 is pure planning: every mapping becomes a draw instruction, and nothing touches the file yet. Stages 2–4 change the real page objects, and text is erased with text-only redaction, so lines, fills and images under it survive. Stages 5–8 lay transparent ReportLab overlays over the pages as form XObjects, which keeps the template's own drawing untouched underneath.</figcaption></figure>
-<div class="grid" style="margin-top:22px">
-<div><h3>Fitting text into the old box</h3>
-<p>New text uses the original span's font, size, colour and baseline. The room available runs from the sample's left edge to the next text on the same row, or to the page margin. A longer value shrinks, down to 70% of the original size. If it still doesn't fit, it's cut short with an ellipsis (…) so it never runs into the next column.</p></div>
-<div><p class="codelabel">Render report returned to the Preview screen</p>
+<!-- EXTRACTION -> REVIEW -->
+<section class="band" id="to-review"><div class="wrap">
+<div class="intro"><span class="kicker">From step 2 to step 3</span><h2>How extraction.json becomes review.json</h2>
+<p class="lead">extraction.json describes <i>everything</i> on the page. review.json keeps only the elements you gave a role. When you click an element in Review, the browser copies the fields generation needs, drops the parser details, and adds your decision.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 560" role="img" aria-label="Field-by-field transformation: ten fields copied, four dropped, classification and suggestion fields added">
+<rect x="10" y="10" width="390" height="540" rx="16" class="bx"/>
+<text x="30" y="44" class="b">extraction.json</text><text x="30" y="68" class="tm sm">pages[0].textElements[i]</text>
+<g id="lrows"></g>
+<rect x="800" y="10" width="390" height="540" rx="16" class="bx bb"/>
+<text x="820" y="44" class="b tb">review.json</text><text x="820" y="68" class="tm sm">selectedElements[i]</text>
+<g id="rrows"></g>
+<rect x="440" y="40" width="320" height="200" rx="16" class="bs"/>
+<text x="600" y="72" text-anchor="middle" class="b">1 · You click it and pick a role</text>
+<g id="pills"></g>
+<text x="600" y="218" text-anchor="middle" class="tm sm">PUT /review accepts only these five</text>
+<rect x="440" y="262" width="320" height="130" rx="16" class="bs"/>
+<text x="600" y="294" text-anchor="middle" class="b">2 · Suggestions are merged</text>
+<text x="600" y="324" text-anchor="middle" class="mono sm">detectedFields[elementId]</text>
+<text x="600" y="350" text-anchor="middle" class="tp">→ label, suggestedType</text>
+<text x="600" y="374" text-anchor="middle" class="tm sm">matched by the same id</text>
+<rect x="440" y="414" width="320" height="120" rx="16" class="bs"/>
+<text x="600" y="446" text-anchor="middle" class="b">3 · Static is the default</text>
+<text x="600" y="476" text-anchor="middle">Elements you leave as <tspan class="b">static</tspan></text>
+<text x="600" y="500" text-anchor="middle">are not saved at all.</text>
+<path d="M400 140h36M764 140h32" class="ln" marker-end="url(#ah)"/>
+</svg></div>
+<div class="legend"><span style="--c:var(--green)">copied unchanged</span><span style="--c:var(--red)">dropped: only the parser needs it</span><span style="--c:var(--pink)">added in Review</span></div>
+<figcaption>review.json carries the position, font and colour of each element, so later steps never re-parse the PDF. A <b>manual field</b> (a box you draw where there's no text) goes straight into review.json with an id like <code>m-lx3k9a</code>, empty text, and the role <b>dynamic</b>.</figcaption></figure></div>
+<div class="cols2">
+<div><p class="codelabel">Before: one entry in extraction.json</p>
 <div class="code"><button class="copy">Copy</button><pre>{
-  <span class="k">"textFieldsDrawn"</span>: <span class="n">31</span>, <span class="k">"imagesPlaced"</span>: <span class="n">1</span>, <span class="k">"formFieldsFilled"</span>: <span class="n">2</span>,
-  <span class="k">"rowsAdded"</span>: <span class="n">2</span>, <span class="k">"pageCount"</span>: <span class="n">4</span>, <span class="k">"pagesModified"</span>: [<span class="n">0</span>, <span class="n">3</span>],
+  <span class="k">"id"</span>: <span class="id">"p0-b6-l0-s0"</span>, <span class="k">"page"</span>: <span class="n">0</span>,
+  <span class="c">"block": 6, "line": 0,            ← dropped</span>
+  <span class="k">"text"</span>: <span class="s">"Sample item"</span>,
+  <span class="k">"bbox"</span>: [<span class="n">48</span>, <span class="n">251.25</span>, <span class="n">103.57</span>, <span class="n">264.99</span>],
+  <span class="k">"origin"</span>: [<span class="n">48</span>, <span class="n">262</span>],
+  <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10</span>, <span class="k">"color"</span>: <span class="s">"#000000"</span>,
+  <span class="c">"ascender": 0.718,                ← dropped</span>
+  <span class="c">"descender": -0.207,              ← dropped</span>
+  <span class="k">"flags"</span>: { <span class="k">"bold"</span>: false, <span class="k">"italic"</span>: false },
+  <span class="k">"direction"</span>: [<span class="n">1</span>, <span class="n">0</span>]
+}</pre></div></div>
+<div><p class="codelabel">After: the same element in review.json</p>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"id"</span>: <span class="id">"p0-b6-l0-s0"</span>, <span class="k">"page"</span>: <span class="n">0</span>,
+  <span class="k">"text"</span>: <span class="s">"Sample item"</span>,
+  <span class="k">"bbox"</span>: [<span class="n">48</span>, <span class="n">251.25</span>, <span class="n">103.57</span>, <span class="n">264.99</span>],
+  <span class="k">"origin"</span>: [<span class="n">48</span>, <span class="n">262</span>],
+  <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10</span>, <span class="k">"color"</span>: <span class="s">"#000000"</span>,
+  <span class="k">"flags"</span>: { <span class="k">"bold"</span>: false, <span class="k">"italic"</span>: false },
+  <span class="k">"direction"</span>: [<span class="n">1</span>, <span class="n">0</span>],
+  <span class="k">"classification"</span>: <span class="s">"table"</span>,        <span class="c">← your choice</span>
+  <span class="k">"label"</span>: <span class="s">"Sample item"</span>,           <span class="c">← from detectedFields</span>
+  <span class="k">"suggestedType"</span>: <span class="s">"text"</span>           <span class="c">← from detectedFields</span>
+}</pre></div></div>
+</div>
+</div></section>
+
+<!-- REVIEW -->
+<section class="band alt" id="review"><div class="wrap">
+<div class="intro"><span class="kicker">Step 3</span><h2>Review: the five roles, and what each one does later</h2>
+<p class="lead">The PDF is drawn with PDF.js, with every extracted box overlaid on top. You click boxes, or draw new ones, and give each a role. The server rejects an unknown role, or a box without four numbers, with <b>422</b>.</p></div>
+<div class="card" style="max-width:1000px;margin:0 auto">
+<table class="stack"><thead><tr><th>Role</th><th>Meaning</th><th>What generation does with it</th></tr></thead><tbody>
+<tr><td><span class="chip mute">static</span></td><td>Fixed text (the default)</td><td>Leaves it untouched. It isn't even saved.</td></tr>
+<tr><td><span class="chip pink">replace</span></td><td>Fixed text you want to reword</td><td>Erases it and writes your replacement text in the same font</td></tr>
+<tr><td><span class="chip blue">dynamic</span></td><td>A value from the API</td><td>Becomes one <b>field</b> mapping; the mapped value is drawn in its box</td></tr>
+<tr><td><span class="chip blue">table</span></td><td>A cell of a repeating row</td><td>All cells on one page become one <b>table</b> mapping, with one row per array item</td></tr>
+<tr><td><span class="chip mute">ignore</span></td><td>Not relevant</td><td>Nothing</td></tr>
+</tbody></table></div>
+</div></section>
+
+<!-- ONE FIELD END TO END -->
+<section class="band" id="to-api"><div class="wrap">
+<div class="intro"><span class="kicker">Under the hood · one field, end to end</span><h2>How a value from the API ends up inside the PDF</h2>
+<p class="lead">This section follows one ordinary field, the <b>Issue Date</b> on page 1 of the sample invoice, through every JSON file until it is printed. Two keys do all the connecting: the element <b class="pink">id</b>, which never changes, and the <b class="blue">jsonPath</b>, which you choose.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 310" role="img" aria-label="review.json element joined by id to a mapping, whose jsonPath reads the API value, which is drawn at the element's position in the PDF">
+<g id="one"></g>
+</svg></div>
+<div class="legend"><span style="--c:var(--pink)">joined by element id</span><span style="--c:var(--blue)">joined by jsonPath</span><span style="--c:var(--green)">the value that gets printed</span></div>
+<figcaption>Where and how to draw comes from review.json. What to draw comes from the API. mappings.json is the bridge: it holds the element id together with the path.</figcaption></figure></div>
+
+<div class="trace">
+<div class="tstep"><div class="tnum">1</div><div><h3>extraction.json: PyMuPDF finds the text</h3><p>During Extract, the span <code>01/01/2026</code> is read from page 0 with its exact box, baseline, font and colour, and gets the id <code class="pink">p0-b2-l1-s0</code> (page 0, block 2, line 1, span 0).</p><p class="mute">Extract also marks it as a likely date in <code>detectedFields</code>, with the label "Issue Date".</p></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"id"</span>: <span class="id">"p0-b2-l1-s0"</span>, <span class="k">"page"</span>: <span class="n">0</span>, <span class="k">"block"</span>: <span class="n">2</span>, <span class="k">"line"</span>: <span class="n">1</span>,
+  <span class="k">"text"</span>: <span class="s">"01/01/2026"</span>,
+  <span class="k">"bbox"</span>: [<span class="n">120.0</span>, <span class="n">135.25</span>, <span class="n">170.04</span>, <span class="n">148.99</span>],
+  <span class="k">"origin"</span>: [<span class="n">120.0</span>, <span class="n">146.0</span>],
+  <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10.0</span>, <span class="k">"color"</span>: <span class="s">"#000000"</span>,
+  <span class="k">"ascender"</span>: <span class="n">1.075</span>, <span class="k">"descender"</span>: <span class="n">-0.299</span>,
+  <span class="k">"flags"</span>: { <span class="k">"bold"</span>: false, <span class="k">"italic"</span>: false }, <span class="k">"direction"</span>: [<span class="n">1</span>, <span class="n">0</span>]
+}</pre></div></div>
+
+<div class="tstep"><div class="tnum">2</div><div><h3>review.json: you mark it dynamic</h3><p>In Review, the box is drawn over the PDF at <code>bbox × scale</code>. When you click it and choose <b>dynamic</b>, the browser copies the drawing details, drops the parser-only fields, adds your choice and the suggestion, and saves the list with <code>PUT /review</code>.</p></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"id"</span>: <span class="id">"p0-b2-l1-s0"</span>, <span class="k">"page"</span>: <span class="n">0</span>,
+  <span class="k">"text"</span>: <span class="s">"01/01/2026"</span>,
+  <span class="k">"bbox"</span>: [<span class="n">120.0</span>, <span class="n">135.25</span>, <span class="n">170.04</span>, <span class="n">148.99</span>],
+  <span class="k">"origin"</span>: [<span class="n">120.0</span>, <span class="n">146.0</span>],
+  <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10.0</span>, <span class="k">"color"</span>: <span class="s">"#000000"</span>,
+  <span class="k">"flags"</span>: { <span class="k">"bold"</span>: false, <span class="k">"italic"</span>: false }, <span class="k">"direction"</span>: [<span class="n">1</span>, <span class="n">0</span>],
+  <span class="k">"classification"</span>: <span class="s">"dynamic"</span>,   <span class="c">← your choice</span>
+  <span class="k">"label"</span>: <span class="s">"Issue Date"</span>,          <span class="c">← from detectedFields</span>
+  <span class="k">"suggestedType"</span>: <span class="s">"date"</span>        <span class="c">← from detectedFields</span>
+}</pre></div></div>
+
+<div class="tstep"><div class="tnum">3</div><div><h3>mappings.json: the bridge between the page and the API</h3><p>Opening the Mapping screen turns every dynamic element into one field with the <b class="pink">same id</b>, an empty path and the suggested type. You pick <code class="blue">invoice.issueDate</code> from the API tree and a date format. <code>PUT /mappings</code> validates the field against the API and saves it.</p></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"kind"</span>: <span class="s">"field"</span>,
+  <span class="k">"fieldId"</span>: <span class="id">"p0-b2-l1-s0"</span>,     <span class="c">← same id as review.json</span>
+  <span class="k">"source"</span>: <span class="s">"element"</span>,
+  <span class="k">"label"</span>: <span class="s">"Issue Date"</span>, <span class="k">"page"</span>: <span class="n">0</span>,
+  <span class="k">"fieldType"</span>: <span class="s">"date"</span>,
+  <span class="k">"jsonPath"</span>: <span class="jp">"invoice.issueDate"</span>,  <span class="c">← you chose this</span>
+  <span class="k">"format"</span>: { <span class="k">"dateFormat"</span>: <span class="s">"DD MMM YYYY"</span> },
+  <span class="k">"required"</span>: true,
+  <span class="k">"existingValue"</span>: <span class="s">"01/01/2026"</span>
+}</pre></div></div>
+
+<div class="tstep"><div class="tnum">4</div><div><h3>API response: the live data</h3><p>Preview calls <code>GET /api/mock/data</code> and posts the whole response to <code>POST /preview</code> as <code>apiData</code>. The real value is only read now, so a different response gives a different PDF from the same mapping.</p></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="jp">"invoice"</span>: {
+    <span class="k">"number"</span>: <span class="s">"INV-2026-0142"</span>,
+    <span class="jp">"issueDate"</span>: <span class="s">"2026-12-01"</span>,
+    <span class="k">"dueDate"</span>: <span class="s">"2026-12-31"</span>,
+    <span class="k">"currency"</span>: <span class="s">"USD"</span>
+  },
+  <span class="k">"company"</span>: { <span class="k">"name"</span>: <span class="s">"Northwind Supplies Ltd"</span> }
+}</pre></div></div>
+
+<div class="tstep"><div class="tnum">5</div><div><h3>Resolve and format (mapping.py)</h3><p><code>resolve()</code> splits the path into tokens and walks the JSON one key at a time. A missing key returns MISSING, and the field is shown red in Preview. <code>format_value()</code> then turns the raw value into text using the field type.</p><p class="mute">This JSON is an illustration of the in-memory steps, not a saved file.</p></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"jsonPath"</span>: <span class="jp">"invoice.issueDate"</span>,
+  <span class="k">"tokens"</span>: [<span class="s">"invoice"</span>, <span class="s">"issueDate"</span>],
+  <span class="k">"value"</span>: <span class="s">"2026-12-01"</span>,           <span class="c">← resolve(apiData, path)</span>
+  <span class="k">"fieldType"</span>: <span class="s">"date"</span>,
+  <span class="k">"dateFormat"</span>: <span class="s">"DD MMM YYYY"</span>,
+  <span class="k">"text"</span>: <span class="s">"01 Dec 2026"</span>           <span class="c">← format_value(...)</span>
+}</pre></div></div>
+
+<div class="tstep"><div class="tnum">6</div><div><h3>The plan (generation.py · build_plan)</h3><p>The backend looks up <b class="pink">p0-b2-l1-s0</b> in review.json, merged with extraction.json, to get the position and style. It then records two instructions: <b>erase</b> the old text in that box, and <b>write</b> the new text at the same baseline. Nothing in the PDF has changed yet.</p><p class="mute"><code>max_width</code> 206 is the room from x = 120 to the next text on that line, or to the page margin. Longer text would shrink to 70%, then be cut short with "…".</p></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"redact"</span>: { <span class="k">"page"</span>: <span class="n">0</span>, <span class="k">"bbox"</span>: [<span class="n">120.0</span>, <span class="n">135.25</span>, <span class="n">170.04</span>, <span class="n">148.99</span>] },
+  <span class="k">"textOp"</span>: {
+    <span class="k">"page"</span>: <span class="n">0</span>,
+    <span class="k">"origin"</span>: [<span class="n">120.0</span>, <span class="n">146.0</span>],
+    <span class="k">"text"</span>: <span class="s">"01 Dec 2026"</span>,
+    <span class="k">"font"</span>: <span class="s">"Helvetica"</span>, <span class="k">"size"</span>: <span class="n">10.0</span>, <span class="k">"color"</span>: <span class="s">"#000000"</span>,
+    <span class="k">"max_width"</span>: <span class="n">206.0</span>,
+    <span class="k">"status"</span>: <span class="s">"mapped"</span>
+  }
+}</pre></div></div>
+
+<div class="tstep"><div class="tnum">7</div><div><h3>Writing the PDF</h3><p>The plan is carried out on a fresh copy of <code>original.pdf</code>:</p>
+<ol class="tight"><li><b>Erase</b>: PyMuPDF redacts the box with <i>text only</i>, so lines, fills and images under it stay.</li>
+<li><b>Draw</b>: ReportLab draws a transparent page holding only "01 Dec 2026". The y value is flipped back into PDF coordinates, which count from the bottom: 792 − 146 = 646.</li>
+<li><b>Stamp</b>: pikepdf lays that transparent page over page 0 with <code>add_overlay</code>, and the file is saved as <code>preview.pdf</code> or <code>generated.pdf</code>.</li></ol></div>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"overlayPage"</span>: <span class="n">0</span>,
+  <span class="k">"translate"</span>: [<span class="n">120.0</span>, <span class="n">646.0</span>],   <span class="c">← 792 − 146: y now counts up</span>
+  <span class="k">"setFont"</span>: [<span class="s">"Helvetica"</span>, <span class="n">10.0</span>],
+  <span class="k">"fillColor"</span>: <span class="s">"#000000"</span>,
+  <span class="k">"drawString"</span>: <span class="s">"01 Dec 2026"</span>,
+  <span class="k">"result"</span>: <span class="s">"Issue Date:  01 Dec 2026"</span>
+}</pre></div></div>
+</div>
+
+<div class="cols3">
+<div class="card"><h3>Table cells</h3><p>The same chain, run once per array item. The table's path points at an array (<code class="blue">items</code>) and each column's path is read inside one item (<code class="blue">description</code>). Row <i>i</i> is drawn at the column's box moved down by <i>i</i> × row height. See <a class="blue" href="#tables">Tables</a>.</p></div>
+<div class="card"><h3>Form fields</h3><p>The id looks like <code>w-p0-x8</code>. At step 6 the plan records <code>widget_values[xref] = value</code> instead of erase + write, and PyMuPDF sets the field and redraws its appearance.</p></div>
+<div class="card"><h3>Images</h3><p>At step 6 the plan records an image instruction: the decoded PNG bytes, a target box (the placeholder's surrounding box when Area is auto) and the fit. It's inserted before the text overlay. See <a class="blue" href="#images">Images</a>.</p></div>
+</div>
+</div></section>
+
+<!-- MAPPING -->
+<section class="band alt" id="mapping"><div class="wrap">
+<div class="intro"><span class="kicker">Step 4</span><h2>JSON mapping: paths, types and formatters</h2>
+<p class="lead">The wizard calls the GET API and shows its JSON tree. Every path is resolved against the live response, then the field type's formatter turns the value into the text that will be drawn.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 430" role="img" aria-label="API JSON keys connect through the resolver and formatter to fields on the PDF page">
+<rect x="10" y="10" width="340" height="410" rx="16" style="fill:#0b1526;stroke:#23395e"/>
+<text x="30" y="42" class="b" style="fill:#8ec5ff">GET /api/mock/data</text>
+<g class="mono" style="fill:#dbe7ff">
+<text x="30" y="80">invoice</text><text x="52" y="104" style="fill:#ffd59a">issueDate "2026-12-01"</text>
+<text x="30" y="140">company</text><text x="52" y="164" style="fill:#ff9cc0">logo "data:image/png…"</text>
+<text x="30" y="200">items [4]</text><text x="52" y="224" style="fill:#b6f3c8">[0] description,</text><text x="72" y="246" style="fill:#b6f3c8">quantity, unitPrice</text><text x="52" y="270" style="fill:#b6f3c8">[1] … [3]</text>
+<text x="30" y="306">approval</text><text x="52" y="330" style="fill:#ffd59a">approved true</text>
+<text x="30" y="366">totals</text><text x="52" y="390" style="fill:#ffd59a">total 2258.97</text>
+</g>
+<rect x="420" y="30" width="350" height="370" rx="16" class="bx bb"/>
+<text x="595" y="62" text-anchor="middle" class="b tb">resolve(path) → format(type)</text>
+<g id="fmt"></g>
+<path d="M330 100C380 100 380 100 420 100M330 220C380 220 380 168 420 168M330 160C380 160 380 236 420 236M330 326C380 326 380 304 420 304M330 386C380 386 380 372 420 372" class="lb flow"/>
+<rect x="830" y="10" width="360" height="410" rx="6" class="bx"/>
+<text x="850" y="38" class="tm sm b">THE TEMPLATE PAGE, FILLED</text>
+<rect x="1060" y="50" width="110" height="52" class="fn bp dash"/><text x="1115" y="82" text-anchor="middle" class="tp sm b">logo image</text>
+<text x="850" y="128">Date: <tspan class="tb b">01 Dec 2026</tspan></text>
+<rect x="850" y="152" width="320" height="26" style="fill:#1e3a8a"/><text x="860" y="170" class="sm" style="fill:#fff">Description · Qty · Price</text>
+<rect x="850" y="178" width="320" height="26" style="fill:var(--soft)"/><text x="860" y="196" class="sm tb">Ergonomic office chair · 4 · $189.00</text>
+<rect x="850" y="204" width="320" height="26" style="fill:var(--card)"/><text x="860" y="222" class="sm tb">Standing desk frame · 2 · $349.50</text>
+<text x="860" y="248" class="sm tm">+ 2 more rows</text>
+<rect x="850" y="290" width="18" height="18" class="bx"/><text x="853" y="305" class="tb b">✓</text><text x="878" y="305">Approved</text>
+<text x="1170" y="372" text-anchor="end">Total: <tspan class="tb b">$2,258.97</tspan></text>
+<path d="M770 100C800 100 810 124 846 124M770 168C800 168 810 190 846 190M770 236C900 236 980 120 1058 84M770 304C800 304 810 300 846 300M770 372C900 372 980 368 1050 368" class="lp" marker-end="url(#ap)"/>
+</svg></div>
+<figcaption><code>"items[0].unitPrice"</code> is split into the tokens <code>["items", 0, "unitPrice"]</code> and walked one step at a time. A missing key gives <i>MISSING</i>, not a crash, and validation reports it.</figcaption></figure></div>
+<div class="cols2">
+<div class="card"><h3>Validation states</h3>
+<p>Saving runs <code>validate()</code> against the API response:</p>
+<ul class="tight"><li><b class="green">mapped</b>: the path resolves and the type fits</li><li><b class="red">missing</b>: the path is not in the response</li><li><b>unmapped</b>: no path was chosen</li><li><b class="red">invalid</b>: the type doesn't fit, for example an object mapped to text or "abc" mapped to a number</li></ul>
+<p>Preview shows them as warnings. Generate returns 422 until there are no errors.</p></div>
+<div class="card"><h3>Field types and formatting options</h3>
+<ul class="tight"><li><b>text</b>: printed as is, with an optional prefix or suffix</li><li><b>number</b>: decimals and thousands separators</li><li><b>currency</b>: symbol from the currency code, 2 decimals by default (₹, $, € …)</li><li><b>date</b>: a pattern such as <code>DD MMM YYYY</code></li><li><b>checkbox</b>: sets the widget On or Off, or draws a tick</li><li><b>image</b>: a data URI, base64 or a URL; see <a href="#images" class="blue">Images</a></li></ul></div>
+</div>
+</div></section>
+
+<!-- GENERATE -->
+<section class="band" id="generate"><div class="wrap">
+<div class="intro"><span class="kicker">Steps 5 and 6</span><h2>Preview and generate: the original file is edited, not redrawn</h2>
+<p class="lead">Preview and Generate run the same engine, always starting from <code>original.pdf</code>. Preview adds highlight boxes (<span class="green">green</span> mapped, <span class="blue">blue</span> replaced, <span class="red">red</span> missing). Generate requires a clean validation.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1200 430" role="img" aria-label="Eight generation stages: four in PyMuPDF, four in pikepdf and ReportLab">
+<text x="20" y="40" class="tb b">PyMuPDF: edits the real page objects</text>
+<text x="20" y="262" class="tp b">pikepdf + ReportLab: transparent overlays and table rows</text>
+<g id="stages"></g>
+</svg></div>
+<figcaption>Stage 1 only plans; nothing touches the file yet. Old text is erased by <b>text-only redaction</b>, so the lines, fills and images under it survive. New text goes on as overlays drawn on top of the untouched template.</figcaption></figure></div>
+<div class="cols2">
+<div class="card"><h3>Fitting text into the old box</h3><p>New text uses the original span's font, size, colour and baseline. The room available runs from the sample's left edge to the next text on the same row, or to the page margin. A longer value shrinks, down to 70% of the size. If it still doesn't fit, it's cut short with an ellipsis (…) so it never runs into the next column.</p></div>
+<div><p class="codelabel">Render report shown on the Preview screen</p>
+<div class="code"><button class="copy">Copy</button><pre>{
+  <span class="k">"textFieldsDrawn"</span>: <span class="n">31</span>, <span class="k">"imagesPlaced"</span>: <span class="n">1</span>,
+  <span class="k">"formFieldsFilled"</span>: <span class="n">2</span>, <span class="k">"rowsAdded"</span>: <span class="n">2</span>,
+  <span class="k">"pageCount"</span>: <span class="n">4</span>, <span class="k">"pagesModified"</span>: [<span class="n">0</span>, <span class="n">3</span>],
   <span class="k">"warnings"</span>: []
 }</pre></div></div>
 </div>
 </div></section>
 
-<!-- tables -->
-<section class="band step" id="tables"><div class="wrap grid">
-<div>
-<h2>Tables: more data than sample rows</h2>
-<p>A template usually has two sample rows, but the API may send ten. The engine measures the table from the page itself:</p>
-<ul class="tight">
-<li><b>Row height</b> comes from how far apart the sample rows sit.</li>
-<li><b>Row edges</b> snap to drawn lines that span at least 40% of the table width.</li>
-<li>The two existing row designs are copied in turn as new rows, so zebra stripes continue.</li>
-<li>Everything below the table (Subtotal, Notes) <b>slides down</b> by the added height.</li>
-<li>The <b>footer stays anchored</b> to the bottom of the page.</li>
-<li>When the rows no longer fit above the footer, the rest of the content moves to an inserted <b>continuation page</b>, and Preview reports it.</li>
-</ul>
-<p>Under the hood, the page becomes a form XObject drawn in clipped slices. Slices above the cut stay in place, slices below are shifted with a <code>cm</code> transform, and each new row is a clipped copy of a clean row band taken before any new text was drawn.</p>
-<p class="mute">Drag the slider to try it.</p>
+<!-- TABLES -->
+<section class="band alt" id="tables"><div class="wrap">
+<div class="intro"><h2>Tables: more data than sample rows</h2>
+<p class="lead">The template has two sample rows and the API sends any number. Drag the slider to see what the engine does.</p></div>
+<div class="figcard">
+<div class="controls"><label for="rows" class="b">API rows: <span id="rowsv">4</span></label><input id="rows" type="range" min="1" max="12" value="4"><span class="pill" id="tstat"></span></div>
+<figure><div class="figscroll"><svg class="d" id="tsvg" viewBox="0 0 800 470" role="img" aria-label="Template page whose table grows as rows are added; content below shifts and overflows to an inserted page"></svg></div>
+<div class="legend"><span style="--c:var(--pink)">added row (copy of a sample row's design)</span><span style="--c:var(--blue)">value from the API</span></div></figure>
 </div>
-<div>
-<div class="controls"><label for="rows">API rows: <b id="rowsv">4</b></label><input id="rows" type="range" min="1" max="12" value="4"><span class="pill" id="tstat"></span></div>
-<figure><svg class="d" id="tsvg" viewBox="0 0 600 420" role="img" aria-label="A template page whose table grows as rows are added; content below shifts and overflows to a second page"></svg>
-<figcaption>Pink outlines mark the rows that were added. Grey labels mark content that moved.</figcaption></figure>
-</div></div></section>
-
-<!-- images -->
-<section class="band step" id="images"><div class="wrap grid">
-<div>
-<h2>Images: fill the placeholder, not the label</h2>
-<p>An image mapped onto the words "Image placeholder" would otherwise be squeezed into that tiny text box. With <b>Area: auto</b>, the engine looks for the <b>smallest drawn box or existing image that surrounds the text</b>. The box must be more than 1.5× the text's size and under 60% of the page. It's inset by up to 3pt so the border stays visible. <b>Area: element</b> keeps the exact text box.</p>
-<p>The value can be a <code>data:</code> URI, base64 or a URL. It's decoded to bytes, then placed in one of three ways:</p>
-<ul class="tight">
-<li><b>contain</b>: keeps the aspect ratio and fits inside</li>
-<li><b>cover</b>: Pillow crops it to fill the box</li>
-<li><b>stretch</b>: fills the box exactly</li>
-</ul>
-<p>The placeholder text is erased first.</p>
+<div class="cols3">
+<div class="card"><h3>1 · Measure</h3><p>Row height comes from how far apart the sample rows sit. Row edges snap to drawn lines that span at least 40% of the table's width.</p></div>
+<div class="card"><h3>2 · Copy and shift</h3><p>New rows copy the two sample row designs in turn, so zebra stripes continue. Everything below the table moves down by the added height, and the footer stays anchored to the bottom.</p></div>
+<div class="card"><h3>3 · Overflow</h3><p>When the content no longer fits above the footer, a continuation page is inserted and Preview tells you. The page is drawn in clipped slices: slices above the cut stay in place and slices below are shifted.</p></div>
 </div>
-<div>
-<div class="controls"><span class="seg" id="area"><button aria-pressed="true" data-v="auto">Area: auto</button><button aria-pressed="false" data-v="element">element</button></span>
-<span class="seg" id="fit"><button aria-pressed="true" data-v="contain">contain</button><button aria-pressed="false" data-v="cover">cover</button><button aria-pressed="false" data-v="stretch">stretch</button></span></div>
-<figure><svg class="d" id="isvg" viewBox="0 0 600 340" role="img" aria-label="An image placed into a placeholder box under different area and fit settings"></svg>
-<figcaption id="icap"></figcaption></figure>
-</div></div></section>
-
-<!-- fonts -->
-<section class="band step" id="fonts"><div class="wrap grid">
-<div>
-<h2>Fonts: same look, with a fallback for missing glyphs</h2>
-<p>Every new string asks the font resolver for a font:</p>
-<ol class="tight">
-<li>If the template's font is one of the standard 14 (Helvetica, Times and so on) and the text fits in WinAnsi, that font is used with the original bold and italic flags.</li>
-<li>If the font is embedded in the PDF and has every glyph, it's reused.</li>
-<li>Otherwise, for example a <code>₹</code> in a Helvetica template, the first Unicode font found on the machine is used: Arial, Segoe UI, DejaVu or Arial Unicode. Without this you'd see ■ boxes.</li>
-</ol>
-</div>
-<div><figure><svg class="d" viewBox="0 0 600 220" role="img" aria-label="Font decision: standard font, embedded font, or Unicode fallback">
-<defs><marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g font-size="12">
-<rect x="10" y="90" width="120" height="40" rx="8" fill="#0e3058" stroke="#8fd3ff"/><text x="70" y="115" text-anchor="middle">"₹ 1,250.00"</text>
-<rect x="170" y="20" width="190" height="40" rx="8" fill="none" stroke="#8fd3ff"/><text x="265" y="45" text-anchor="middle">standard 14 + WinAnsi?</text>
-<rect x="170" y="90" width="190" height="40" rx="8" fill="none" stroke="#8fd3ff"/><text x="265" y="115" text-anchor="middle">embedded font has glyphs?</text>
-<rect x="170" y="160" width="190" height="40" rx="8" fill="none" stroke="#ff5c8a" stroke-width="1.5"/><text x="265" y="185" text-anchor="middle" fill="#ff5c8a">Unicode fallback font</text>
-<text x="400" y="45">yes → Helvetica</text><text x="400" y="115">yes → reuse it</text><text x="400" y="185" fill="#ff5c8a">Arial / Segoe UI / DejaVu</text>
-</g>
-<path d="M130 110C150 110 150 40 168 40" fill="none" stroke="currentColor" marker-end="url(#a6)"/>
-<path d="M265 60v28M265 130v28" stroke="currentColor" marker-end="url(#a6)"/><text x="272" y="78" font-size="11" fill="#a9c3db">no</text><text x="272" y="148" font-size="11" fill="#a9c3db">no</text>
-<path d="M360 40h34M360 110h34M360 180h34" stroke="currentColor" marker-end="url(#a6)"/>
-</svg><figcaption>₹ isn't in WinAnsi, so it skips the first test and lands on the fallback. Static template text that already shows ■ only changes if you set it to <b>replace</b>.</figcaption></figure></div>
 </div></section>
 
-<!-- loop -->
-<section class="band step" id="loop"><div class="wrap grid">
-<div>
-<h2>The loop: map, preview, fix, preview again</h2>
-<p>Nothing is final until Generate. Preview is cheap to re-run because it always starts from <code>original.pdf</code>, so you can go back to Mapping, change a path or a format, and press Refresh as often as you like.</p>
-<p>Wizard state lives in two places:</p>
-<ul class="tight">
-<li><b>localStorage</b> keeps the current step and the document id.</li>
-<li>The <b>storage folder</b> keeps every JSON file.</li>
-</ul>
-<p>Editing an earlier step clears what it would make stale: a review edit marks the mappings unsaved and drops the preview, and a mapping edit drops the preview and the generated PDF. <b>Start over</b> either keeps the same PDF and returns to step 1, or clears everything for a new upload.</p>
+<!-- IMAGES -->
+<section class="band" id="images"><div class="wrap">
+<div class="intro"><h2>Images: fill the placeholder, not the label</h2>
+<p class="lead">With <b>Area: auto</b>, the engine finds the smallest drawn box around the placeholder text that is more than 1.5× the text's size and under 60% of the page. It insets the box by up to 3pt so the border stays visible, and erases the placeholder text first.</p></div>
+<div class="figcard">
+<div class="controls"><span class="seg" id="area"><button aria-pressed="true" data-v="auto">Area: auto</button><button aria-pressed="false" data-v="element">Area: element</button></span>
+<span class="seg" id="fit"><button aria-pressed="true" data-v="contain">contain</button><button aria-pressed="false" data-v="cover">cover</button><button aria-pressed="false" data-v="stretch">stretch</button></span></div>
+<figure><div class="figscroll"><svg class="d" id="isvg" viewBox="0 0 800 390" role="img" aria-label="An image placed into a placeholder box under the chosen area and fit settings"></svg></div>
+<figcaption id="icap"></figcaption></figure>
 </div>
-<div><figure><svg class="d" viewBox="0 0 600 330" role="img" aria-label="Steps arranged in a loop with a back-edge from Preview to Mapping and a reset edge to Upload">
-<defs><marker id="a7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
-<marker id="a7p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker></defs>
-<g font-size="13" text-anchor="middle">
-<rect x="20" y="30" width="120" height="44" rx="22" fill="#0e3058" stroke="#8fd3ff"/><text x="80" y="57">1 Upload</text>
-<rect x="240" y="30" width="120" height="44" rx="22" fill="#0e3058" stroke="#8fd3ff"/><text x="300" y="57">2 Extract</text>
-<rect x="460" y="30" width="120" height="44" rx="22" fill="#0e3058" stroke="#8fd3ff"/><text x="520" y="57">3 Review</text>
-<rect x="460" y="150" width="120" height="44" rx="22" fill="#0e3058" stroke="#8fd3ff"/><text x="520" y="177">4 Mapping</text>
-<rect x="240" y="150" width="120" height="44" rx="22" fill="#0e3058" stroke="#ff5c8a" stroke-width="1.5"/><text x="300" y="177">5 Preview</text>
-<rect x="20" y="150" width="120" height="44" rx="22" fill="#0e3058" stroke="#8fd3ff"/><text x="80" y="177">6 Generate</text>
-</g>
-<path d="M140 52h98M360 52h98M520 74v74M460 172h-98M240 172H142" stroke="currentColor" marker-end="url(#a7)"/>
-<path d="M320 194C340 240 480 240 500 196" fill="none" stroke="#ff5c8a" marker-end="url(#a7p)"/>
-<text x="410" y="252" font-size="12" text-anchor="middle" fill="#ff5c8a">edit mapping → Refresh</text>
-<path d="M80 194C80 300 10 300 10 120C10 90 30 80 40 76" fill="none" stroke="#a9c3db" stroke-dasharray="4 4" marker-end="url(#a7)"/>
-<text x="90" y="292" font-size="12" fill="#a9c3db">Start over clears the state</text>
-</svg><figcaption>The pink back-edge is the everyday loop: the preview shows exactly what Generate will produce, with highlights added.</figcaption></figure></div>
+</div></section>
+
+<!-- FONTS -->
+<section class="band alt" id="fonts"><div class="wrap">
+<div class="intro"><h2>Fonts: the same look, with a fallback for missing glyphs</h2>
+<p class="lead">Every new string asks the font resolver for a font. A <code>₹</code> in a Helvetica template would otherwise print as ■.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1100 270" role="img" aria-label="Font decision: standard font, then embedded font, then a Unicode fallback font">
+<rect x="10" y="105" width="170" height="56" rx="12" class="bs"/><text x="95" y="139" text-anchor="middle" class="b">"₹ 1,250.00"</text>
+<path d="M180 133C210 133 210 50 244 50" class="ln" marker-end="url(#ah)"/>
+<rect x="250" y="22" width="320" height="56" rx="12" class="bx"/><text x="410" y="56" text-anchor="middle">Standard 14 font, text in WinAnsi?</text>
+<rect x="250" y="106" width="320" height="56" rx="12" class="bx"/><text x="410" y="140" text-anchor="middle">Embedded font has every glyph?</text>
+<rect x="250" y="190" width="320" height="56" rx="12" class="bx bp"/><text x="410" y="224" text-anchor="middle" class="tp b">Unicode fallback font</text>
+<path d="M410 78v26M410 162v26" class="ln" marker-end="url(#ah)"/><text x="422" y="96" class="tm sm">no</text><text x="422" y="180" class="tm sm">no</text>
+<path d="M570 50h50M570 134h50M570 218h50" class="ln" marker-end="url(#ah)"/>
+<text x="632" y="56">yes → Helvetica, with the original bold/italic</text>
+<text x="632" y="140">yes → reuse the template's own font</text>
+<text x="632" y="224" class="tp b">Arial → Segoe UI → DejaVu → Arial Unicode</text>
+</svg></div>
+<figcaption>₹ isn't in WinAnsi, so it falls through to the fallback font. Static text in the template that already shows ■ only changes if you mark it <b>replace</b>.</figcaption></figure></div>
+</div></section>
+
+<!-- LOOP -->
+<section class="band" id="loop"><div class="wrap">
+<div class="intro"><h2>The loop: map, preview, fix, preview again</h2>
+<p class="lead">Nothing is final until Generate. Preview always starts from <code>original.pdf</code>, so you can change a path or a format and press Refresh as often as you like.</p></div>
+<div class="figcard"><figure><div class="figscroll">
+<svg class="d" viewBox="0 0 1000 340" role="img" aria-label="Steps in a loop with a back-edge from Preview to Mapping and a Start over edge">
+<g id="loopg"></g>
+<path d="M430 226C460 290 670 290 700 230" class="lp" marker-end="url(#ap)"/>
+<text x="555" y="300" text-anchor="middle" class="tp b">edit mapping → Refresh</text>
+<path d="M120 226C120 320 20 320 20 130C20 90 40 70 56 68" class="lm dash" marker-end="url(#am)"/>
+<text x="140" y="322" class="tm">Start over</text>
+</svg></div>
+<figcaption>An edit clears whatever it makes stale. A review edit marks the mappings unsaved and drops the preview; a mapping edit drops the preview and the generated PDF. <b>Start over</b> either keeps the same PDF and returns to step 1, or clears everything for a new upload.</figcaption></figure></div>
 </div></section>
 </main>
-<footer class="band mute" style="font-size:14px"><div class="wrap">Built from the code in <code>pdf-mapping-wizard/</code>: <code>backend/app/extraction.py</code>, <code>mapping.py</code>, <code>generation.py</code>, <code>main.py</code>. The JSON samples are trimmed versions of real responses.</div></footer>
+
+<footer class="band alt mute"><div class="wrap" style="text-align:center">Built from the code in <code>pdf-mapping-wizard/</code>: <code>extraction.py</code>, <code>ReviewStep.tsx</code>, <code>fields.ts</code>, <code>mapping.py</code>, <code>generation.py</code> and <code>main.py</code>. The JSON samples are trimmed versions of real responses.</div></footer>
 
 <script>
 {
-const NS='http://www.w3.org/2000/svg';
+const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-// hero nodes
+
+// hero pipeline
 const steps=[['Upload','upload','POST /documents','original.pdf'],['Extract','extract','POST /extract','extraction.json'],['Review','review','PUT /review','review.json'],['JSON mapping','mapping','PUT /mappings','mappings.json'],['Preview','generate','POST /preview','preview.pdf'],['Generate','generate','POST /generate','generated.pdf']];
-let h='';
-steps.forEach(([n,id,api,file],i)=>{const x=14+i*196;
-h+=`<a href="#${id}"><rect x="${x}" y="70" width="172" height="72" rx="12" fill="#0e3058" stroke="${i==3?'#ff5c8a':'#8fd3ff'}" stroke-width="1.5"/>
-<text x="${x+16}" y="96" font-size="12" fill="#8fd3ff">Step ${i+1}</text><text x="${x+16}" y="122" font-size="17" font-weight="600" fill="#fff">${esc(n)}</text></a>`;
-if(i<5)h+=`<line x1="${x+172}" y1="106" x2="${x+194}" y2="106" stroke="currentColor" marker-end="url(#ah)"/>`;
-h+=`<line x1="${x+36}" y1="142" x2="${x+36}" y2="216" stroke="#8fd3ff" class="flow"/><text x="${x+46}" y="182" font-size="11" fill="#a9c3db">${esc(api)}</text>
-<rect x="${x}" y="218" width="172" height="40" rx="8" fill="none" stroke="#ff5c8a" stroke-dasharray="4 3"/><text x="${x+86}" y="243" font-size="13" text-anchor="middle" font-family="JetBrains Mono,monospace">${esc(file)}</text>
-<line x1="${x+86}" y1="258" x2="${x+86}" y2="280" stroke="currentColor" marker-end="url(#ah)"/>`;});
-document.getElementById('nodes').innerHTML=h;
+$('nodes').innerHTML=steps.map(([n,id,api,file],i)=>{const x=14+i*198;
+return `<a href="#${id}"><rect x="${x}" y="80" width="180" height="84" rx="14" class="bx ${i==3?'bp':'bb'}"/>
+<text x="${x+18}" y="110" class="tm sm b">STEP ${i+1}</text><text x="${x+18}" y="140" class="lg2 b">${esc(n)}</text></a>
+${i<5?`<path d="M${x+180} 122h20" class="ln" marker-end="url(#ah)"/>`:''}
+<path d="M${x+30} 164v76" class="lb flow"/><text x="${x+42}" y="206" class="tb sm b">${esc(api)}</text>
+<rect x="${x}" y="244" width="180" height="46" rx="10" class="bx dash" style="stroke:var(--pink)"/><text x="${x+90}" y="273" text-anchor="middle" class="mono">${esc(file)}</text>
+<path d="M${x+90} 290v20" class="ln" marker-end="url(#ah)"/>`;}).join('');
+
+// upload gates
+const gates=[['size ≤ limit','413 too large'],['starts with %PDF-','400 not a PDF'],['opens, no password','400 locked/broken'],['has ≥ 1 page','400 empty']];
+$('gates').innerHTML=gates.map(([g,e],i)=>{const x=212+i*196;
+return `<rect x="${x}" y="88" width="176" height="54" rx="12" class="bx bb"/><text x="${x+88}" y="120" text-anchor="middle">${esc(g)}</text>
+${i<3?`<path d="M${x+176} 115h18" class="ln" marker-end="url(#ah)"/>`:''}
+<path d="M${x+88} 142v34" class="lp" marker-end="url(#ap)"/><text x="${x+88}" y="198" text-anchor="middle" class="tp b">${esc(e)}</text>`;}).join('');
+
+// extract tree
+const tree=['page 0','block 6','line 0','span 0'];
+$('tree').innerHTML=tree.map((t,i)=>`<rect x="20" y="${20+i*102}" width="206" height="60" rx="12" class="${i==3?'bx bp':'bs'}"/>
+<text x="123" y="${56+i*102}" text-anchor="middle" class="b ${i==3?'tp':''}">${t}</text>${i<3?`<path d="M123 ${80+i*102}v38" class="ln" marker-end="url(#ah)"/>`:''}`).join('')
++`<text x="236" y="56" class="tm sm">p0</text><text x="236" y="158" class="tm sm">b6</text><text x="236" y="260" class="tm sm">l0</text>`;
+
+// extraction -> review rows
+const L=[['id','c'],['page','c'],['block','d'],['line','d'],['text','c'],['bbox','c'],['origin','c'],['font','c'],['size','c'],['color','c'],['ascender','d'],['descender','d'],['flags','c'],['direction','c']];
+$('lrows').innerHTML=L.map(([k,s],i)=>{const y=104+i*31,c=s=='c';
+return `<text x="30" y="${y}" class="mono ${c?'':'tr strike'}">${k}</text><text x="380" y="${y}" text-anchor="end" class="sm b ${c?'tg':'tr'}">${c?'copied →':'dropped'}</text>`;}).join('');
+const R=[['id','c'],['page','c'],['text','c'],['bbox','c'],['origin','c'],['font','c'],['size','c'],['color','c'],['flags','c'],['direction','c'],['classification','a','your role'],['label','a','suggestion'],['suggestedType','a','suggestion'],['replacementText','a','for replace'],['manual','a','drawn box']];
+$('rrows').innerHTML=R.map(([k,s,n],i)=>{const y=104+i*29.5,c=s=='c';
+return `<text x="820" y="${y}" class="mono ${c?'':'tp'}">${k}</text><text x="1170" y="${y}" text-anchor="end" class="sm b ${c?'tg':'tp'}">${c?'copied':'+ '+n}</text>`;}).join('');
+const roles=['static','replace','dynamic','table','ignore'];
+$('pills').innerHTML=roles.map((r,i)=>{const x=i<3?460+i*100:510+(i-3)*100,y=i<3?96:150,on=r=='table';
+return `<rect x="${x}" y="${y}" width="88" height="38" rx="19" class="${on?'bx bp':'bx'}" ${on?'style="fill:var(--pink)"':''}/><text x="${x+44}" y="${y+25}" text-anchor="middle" class="sm b" ${on?'style="fill:#fff"':''}>${r}</text>`;}).join('');
+
+// one-field diagram
+{const C=[{t:'review.json',s:'where and how',x:10,rows:[['id','"p0-b2-l1-s0"','tp'],['bbox','[120, 135, 170, 149]',''],['font · size · color','Helvetica · 10 · #000','']]},
+{t:'mappings.json',s:'the bridge',x:320,rows:[['fieldId','"p0-b2-l1-s0"','tp'],['jsonPath','"invoice.issueDate"','tb'],['fieldType · format','date · DD MMM YYYY','']]},
+{t:'API response',s:'what',x:630,rows:[['invoice.issueDate','"2026-12-01"','tb'],['after format_value()','"01 Dec 2026"','tg'],['missing path?','→ red in Preview','tm']]}];
+let h='';C.forEach(c=>{h+=`<rect x="${c.x}" y="20" width="250" height="220" rx="16" class="bx"/><text x="${c.x+20}" y="52" class="b">${c.t}</text><text x="${c.x+20}" y="74" class="tm sm">${c.s}</text>`;
+c.rows.forEach(([k,v,cl],i)=>{const y=108+i*50;h+=`<text x="${c.x+20}" y="${y}" class="tm sm">${esc(k)}</text><text x="${c.x+20}" y="${y+22}" class="mono ${cl}">${esc(v)}</text>`;});});
+h+=`<rect x="940" y="20" width="250" height="220" rx="16" class="bx bb"/><text x="960" y="52" class="b tb">PDF page 1</text><text x="960" y="74" class="tm sm">the result</text>
+<text x="960" y="108" class="tm sm">before</text><text x="960" y="132" class="b">Issue Date:</text><text x="1060" y="132" class="tr strike">01/01/2026</text>
+<text x="960" y="166" class="tm sm">after</text><text x="960" y="190" class="b">Issue Date:</text><text x="1060" y="190" class="tg b">01 Dec 2026</text>
+<text x="960" y="222" class="tm sm">same x, baseline and font</text>`;
+h+=`<path d="M260 130h56" class="lp" marker-end="url(#ap)"/><text x="288" y="120" text-anchor="middle" class="tp sm b">id</text>`;
+h+=`<path d="M570 180h56" class="lb" marker-end="url(#ab)"/><text x="598" y="170" text-anchor="middle" class="tb sm b">path</text>`;
+h+=`<path d="M880 180h56" class="lg" marker-end="url(#ab)"/><text x="908" y="170" text-anchor="middle" class="tg sm b">value</text>`;
+h+=`<path d="M135 240V276H1065V244" class="lp" marker-end="url(#ap)"/><text x="600" y="300" text-anchor="middle" class="tp b">position, font, size and colour are looked up in review.json by the same id</text>`;
+$('one').innerHTML=h;}
+
+// mapping formatter box
+const F=[['"invoice.issueDate" · date','"01 Dec 2026"'],['"items" · table, per row','one row per array item'],['"company.logo" · image','base64 → PNG bytes'],['"approval.approved" · checkbox','widget On / Off'],['"totals.total" · currency','"$2,258.97"']];
+$('fmt').innerHTML=F.map(([a,b],i)=>`<text x="440" y="${96+i*68}" class="mono sm tb">${esc(a)}</text><text x="440" y="${118+i*68}" class="b">→ ${esc(b)}</text>`).join('');
+
 // generation stages
-const st=[['1 Plan','mappings → draw ops'],['2 Fill widgets','AcroForm values'],['3 Redact','erase old text only'],['4 Images','insert into target box'],['5 Snapshot','clean copy of pages'],['6 Overlay text','new values, fonts'],['7 Expand tables','add rows, shift content'],['8 Overlay rows','text for new rows']];
-let g='';st.forEach(([a,b],i)=>{const col=i%4,row=i<4?0:1,x=row?600+col*143:14+col*143,y=80;
-g+=`<rect x="${x}" y="${y}" width="128" height="${row?150:150}" rx="10" fill="#0e3058" stroke="${row?'#ff5c8a':'#8fd3ff'}"/>
-<text x="${x+12}" y="${y+28}" font-size="14" font-weight="600" fill="#fff">${esc(a)}</text><text x="${x+12}" y="${y+50}" font-size="11" fill="#a9c3db">${esc(b)}</text>`;
-if(i<7)g+=`<line x1="${x+128}" y1="${y+75}" x2="${x+141}" y2="${y+75}" stroke="currentColor" marker-end="url(#a5)"/>`;});
-g+=`<text x="590" y="270" font-size="12" text-anchor="middle" fill="#a9c3db">original.pdf ─▶ stages ─▶ preview.pdf (with highlights) or generated.pdf</text>`;
-// stage mini icons
-const icons=[[0,'M30 150h60M30 165h40M30 180h52'],[1,'M30 150h70v24H30z'],[2,'M30 160h70'],[3,'M30 140h70v50H30zM30 190l25-25 15 15 10-10 20 20'],[4,'M30 140h50v50H30zM50 130h50v50'],[5,'M30 150h40M30 166h60M30 182h30'],[6,'M30 140h70v12H30zM30 156h70v12H30zM30 172h70v12H30z'],[7,'M30 150h50M30 166h50']];
-icons.forEach(([i,d])=>{const col=i%4,row=i<4?0:1,x=row?600+col*143:14+col*143;g+=`<path transform="translate(${x-10} 0)" d="${d}" fill="none" stroke="${i==2?'#ff5c8a':'#8fd3ff'}" stroke-width="1.5"/>`;});
-document.getElementById('stages').innerHTML=g;
+const st=[['1 Plan','every mapping → a draw op','nothing changes yet'],['2 Fill widgets','AcroForm values','checkboxes On / Off'],['3 Redact','erase old text only','lines and fills survive'],['4 Insert images','into the target box','contain · cover · stretch'],['5 Snapshot','clean copy of each page','source for new rows'],['6 Overlay text','new values in the','original font and size'],['7 Expand tables','copy row bands','shift content down'],['8 Overlay rows','text for added rows','then save the PDF']];
+$('stages').innerHTML=st.map(([a,b,c],i)=>{const row=i<4?0:1,col=i%4,x=20+col*292,y=row?276:56;
+return `<rect x="${x}" y="${y}" width="268" height="128" rx="14" class="bx ${row?'bp':'bb'}"/><text x="${x+20}" y="${y+38}" class="lg2 b">${esc(a)}</text><text x="${x+20}" y="${y+70}" class="tm">${esc(b)}</text><text x="${x+20}" y="${y+94}" class="tm">${esc(c)}</text>
+${col<3?`<path d="M${x+268} ${y+64}h22" class="ln" marker-end="url(#ah)"/>`:''}`;}).join('')
++`<path d="M1030 184v36H154v52" class="ln" marker-end="url(#ah)"/>`;
+
 // copy buttons
-document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(b.nextElementSibling.textContent);b.textContent='Copied'}catch(e){b.textContent='Select & copy'}setTimeout(()=>b.textContent='Copy',1500)}));
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(b.nextElementSibling.textContent);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1500)}));
 
 // table simulator
-const tsvg=document.getElementById('tsvg'),rows=document.getElementById('rows'),rv=document.getElementById('rowsv'),ts=document.getElementById('tstat');
 const items=['Ergonomic chair','Desk frame','Monitor arm','Install (hrs)','Cable tray','Desk lamp','Footrest','Whiteboard','Coat stand','Shelf unit','Drawer set','Plant pot'];
-function page(ox,label,body){return `<g transform="translate(${ox} 0)"><rect x="0" y="10" width="270" height="400" fill="#fff" fill-opacity=".05" stroke="currentColor"/><text x="8" y="28" font-size="11" fill="#a9c3db">${label}</text>${body}</g>`;}
-function drawT(){const n=+rows.value;rv.textContent=n;
-const RH=22,TOP=90,FOOT=380,sample=2,extra=Math.max(0,n-sample)*RH;
-let b=`<rect x="12" y="40" width="80" height="26" fill="#8fd3ff" fill-opacity=".25"/><text x="16" y="57" font-size="11">Quotation</text>`;
-b+=`<rect x="12" y="${TOP-22}" width="246" height="22" fill="#1e3a8a"/><text x="18" y="${TOP-7}" font-size="11">Item · Qty · Amount</text>`;
-const cap=Math.floor((FOOT-8-TOP-60)/RH); // rows that fit with subtotal+notes below
-const fit=Math.min(n,Math.floor((FOOT-8-TOP)/RH));
-const below=TOP+n*RH; const overflow=below+60>FOOT-8;
-const onP1=overflow?fit:n;
-for(let i=0;i<onP1;i++){const y=TOP+i*RH,added=i>=sample;
-b+=`<rect x="12" y="${y}" width="246" height="${RH}" fill="${i%2?'#8fd3ff':'#fff'}" fill-opacity="${i%2?.14:.04}" ${added?'stroke="#ff5c8a" stroke-width="1.2"':''}/><text x="18" y="${y+15}" font-size="11" fill="#8fd3ff">${esc(items[i])}</text><text x="250" y="${y+15}" font-size="11" text-anchor="end" fill="#8fd3ff">₹ ${(i+1)*250}.00</text>`;}
+const W=360,RH=24,TOP=118,FOOT=420,sample=2;
+const row=(i,y,added)=>`<rect x="14" y="${y}" width="${W-28}" height="${RH}" style="fill:${i%2?'var(--soft)':'var(--card)'};${added?'stroke:var(--pink);stroke-width:2':''}"/><text x="22" y="${y+17}" class="sm tb">${esc(items[i])}</text><text x="${W-22}" y="${y+17}" text-anchor="end" class="sm tb">₹ ${((i+1)*250).toLocaleString('en-IN')}.00</text>`;
+const pg=(ox,label,body,ghost)=>`<g transform="translate(${ox} 0)"><rect x="0" y="10" width="${W}" height="450" rx="4" class="bx ${ghost?'dash':''}" ${ghost?'style="fill:none"':''}/><text x="14" y="34" class="tm sm b">${label}</text>${body}</g>`;
+function drawT(){const n=+$('rows').value;$('rowsv').textContent=n;
+const fit=Math.floor((FOOT-10-TOP)/RH),overflow=TOP+n*RH+70>FOOT-10,onP1=Math.min(n,fit),extra=Math.max(0,n-sample)*RH;
+let b=`<rect x="14" y="48" width="120" height="30" rx="4" style="fill:var(--soft)"/><text x="24" y="69" class="b">Quotation</text>
+<rect x="14" y="${TOP-26}" width="${W-28}" height="26" style="fill:#1e3a8a"/><text x="22" y="${TOP-8}" class="sm b" style="fill:#fff">Item · Amount</text>`;
+for(let i=0;i<onP1;i++)b+=row(i,TOP+i*RH,i>=sample);
 let p2='';
-const sub=`Subtotal`,note=`Notes: valid 30 days`;
-if(!overflow){const y=TOP+onP1*RH+22;b+=`<text x="250" y="${y}" font-size="11" text-anchor="end">${sub}</text><text x="18" y="${y+24}" font-size="11">${note}</text>`;
-if(extra)b+=`<text x="18" y="${y-14}" font-size="10" fill="#a9c3db">↓ moved ${extra}pt</text>`;}
-else{let y=50;for(let i=onP1;i<n;i++){p2+=`<rect x="12" y="${y}" width="246" height="${RH}" fill="${i%2?'#8fd3ff':'#fff'}" fill-opacity="${i%2?.14:.04}" stroke="#ff5c8a" stroke-width="1.2"/><text x="18" y="${y+15}" font-size="11" fill="#8fd3ff">${esc(items[i])}</text><text x="250" y="${y+15}" font-size="11" text-anchor="end" fill="#8fd3ff">₹ ${(i+1)*250}.00</text>`;y+=RH;}
-y+=22;p2+=`<text x="250" y="${y}" font-size="11" text-anchor="end">${sub}</text><text x="18" y="${y+24}" font-size="11">${note}</text><text x="18" y="${y+44}" font-size="10" fill="#a9c3db">moved from page 4</text>`;}
-b+=`<line x1="12" y1="${FOOT}" x2="258" y2="${FOOT}" stroke="currentColor" stroke-opacity=".4"/><text x="135" y="${FOOT+16}" font-size="10" text-anchor="middle" fill="#a9c3db">footer (anchored)</text>`;
-let out=page(10,'page 4',b);
-out+= overflow?page(320,'page 5 (inserted)',p2):`<g transform="translate(320 0)"><rect x="0" y="10" width="270" height="400" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="6 6"/><text x="135" y="210" font-size="12" text-anchor="middle" fill="#a9c3db">no continuation page needed</text></g>`;
-tsvg.innerHTML=out;
-ts.textContent=n<=sample?`${sample-n} sample row${sample-n==1?'':'s'} cleared`:overflow?`${n-sample} rows added · continues on a new page`:`${n-sample} rows added · content shifted ${extra}pt`;}
-rows.addEventListener('input',drawT);drawT();
+if(!overflow){const y=TOP+onP1*RH+30;b+=`<text x="${W-22}" y="${y}" text-anchor="end" class="b">Subtotal</text><text x="22" y="${y+28}">Notes: valid 30 days</text>`+(extra?`<text x="22" y="${y}" class="tm sm">↓ moved ${extra}pt</text>`:'');}
+else{let y=52;for(let i=onP1;i<n;i++){p2+=row(i,y,true);y+=RH;}y+=30;p2+=`<text x="${W-22}" y="${y}" text-anchor="end" class="b">Subtotal</text><text x="22" y="${y+28}">Notes: valid 30 days</text><text x="22" y="${y+56}" class="tm sm">moved here from page 4</text>`;}
+b+=`<line x1="14" y1="${FOOT}" x2="${W-14}" y2="${FOOT}" class="lm"/><text x="${W/2}" y="${FOOT+22}" text-anchor="middle" class="tm sm">footer stays anchored here</text>`;
+$('tsvg').innerHTML=pg(20,'PAGE 4',b)+(overflow?pg(420,'PAGE 5 · INSERTED',p2):pg(420,'',`<text x="${W/2}" y="240" text-anchor="middle" class="tm">no continuation page needed</text>`,true));
+$('tstat').textContent=n<=sample?`${sample-n} sample row${sample-n==1?'':'s'} cleared`:overflow?`${n-sample} rows added · rest continues on a new page`:`${n-sample} rows added · content shifted ${extra}pt`;}
+$('rows').addEventListener('input',drawT);drawT();
 
 // image simulator
-const isvg=document.getElementById('isvg'),icap=document.getElementById('icap');let area='auto',fit='contain';
-function seg(id,set){document.querySelectorAll(`#${id} button`).forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll(`#${id} button`).forEach(x=>x.setAttribute('aria-pressed',x===b));set(b.dataset.v);drawI();}));}
+let area='auto',fit='contain';
+const seg=(id,set)=>document.querySelectorAll(`#${id} button`).forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll(`#${id} button`).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));set(b.dataset.v);drawI();}));
 seg('area',v=>area=v);seg('fit',v=>fit=v);
-function drawI(){const P={x:150,y:40,w:300,h:220},T={x:248,y:142,w:104,h:16};
-const box=area=='auto'?{x:P.x+3,y:P.y+3,w:P.w-6,h:P.h-6}:T;
-const iw=250,ih=100;let r;const s1=Math.min(box.w/iw,box.h/ih),s2=Math.max(box.w/iw,box.h/ih);
-if(fit=='contain')r={w:iw*s1,h:ih*s1};else if(fit=='cover')r={w:iw*s2,h:ih*s2};else r={w:box.w,h:box.h};
-r.x=box.x+(box.w-r.w)/2;r.y=box.y+(box.h-r.h)/2;
-let s=`<defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#1c4dd9"/><stop offset="1" stop-color="#3b82f6"/></linearGradient><clipPath id="cp"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}"/></clipPath></defs>`;
-s+=`<rect x="10" y="10" width="580" height="320" fill="#fff" fill-opacity=".04" stroke="currentColor" stroke-opacity=".4"/>`;
-s+=`<rect x="${P.x}" y="${P.y}" width="${P.w}" height="${P.h}" fill="none" stroke="#a9c3db" stroke-width="1.5"/>`;
-s+=`<g clip-path="${fit=='cover'?'url(#cp)':''}"><svg x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" viewBox="0 0 250 100" preserveAspectRatio="none"><rect width="250" height="100" fill="url(#lg)"/><circle cx="50" cy="50" r="27" fill="#fff"/><rect x="95" y="38" width="130" height="24" rx="4" fill="#fff" fill-opacity=".9"/></svg></g>`;
-s+=`<rect x="${T.x}" y="${T.y}" width="${T.w}" height="${T.h}" fill="none" stroke="#ff5c8a" stroke-dasharray="3 3"/>`;
-s+=`<text x="${P.x}" y="${P.y+P.h+20}" font-size="12" fill="#a9c3db">drawn placeholder box (target when Area = auto)</text>`;
-s+=`<text x="${T.x+T.w+8}" y="${T.y-6}" font-size="11" fill="#ff5c8a">old text bbox</text>`;
-s+=`<text x="300" y="315" font-size="12" text-anchor="middle">image ${Math.round(r.w)}×${Math.round(r.h)} in a ${Math.round(box.w)}×${Math.round(box.h)} target</text>`;
-isvg.innerHTML=s;
-icap.textContent=(area=='auto'?'Auto finds the enclosing box, so the image is large. ':'Element keeps the text box, so the image is tiny; this was the old behaviour. ')+({contain:'Contain keeps the logo’s 5:2 shape and leaves margins.',cover:'Cover fills the box and crops the overflow.',stretch:'Stretch fills the box and distorts the shape.'})[fit];}
+function drawI(){const P={x:140,y:30,w:440,h:270},T={x:295,y:155,w:130,h:20};
+const box=area=='auto'?{x:P.x+3,y:P.y+3,w:P.w-6,h:P.h-6}:T,iw=250,ih=100;
+const s1=Math.min(box.w/iw,box.h/ih),s2=Math.max(box.w/iw,box.h/ih);
+const r=fit=='contain'?{w:iw*s1,h:ih*s1}:fit=='cover'?{w:iw*s2,h:ih*s2}:{w:box.w,h:box.h};r.x=box.x+(box.w-r.w)/2;r.y=box.y+(box.h-r.h)/2;
+$('isvg').innerHTML=`<defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#1c4dd9"/><stop offset="1" stop-color="#38bdf8"/></linearGradient><clipPath id="cp"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}"/></clipPath></defs>
+<rect x="${P.x}" y="${P.y}" width="${P.w}" height="${P.h}" class="bx" style="stroke-width:2"/>
+<g ${fit=='cover'?'clip-path="url(#cp)"':''}><svg x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" viewBox="0 0 250 100" preserveAspectRatio="none"><rect width="250" height="100" fill="url(#lg)"/><circle cx="50" cy="50" r="27" fill="#fff"/><rect x="95" y="36" width="130" height="28" rx="5" fill="#fff" fill-opacity=".92"/></svg></g>
+<rect x="${T.x}" y="${T.y}" width="${T.w}" height="${T.h}" class="fn bp dash"/>
+<path d="M${T.x+T.w} ${T.y+10}H612" class="lp"/><text x="618" y="${T.y+15}" class="tp b">old text box</text>
+<text x="${P.x}" y="${P.y+P.h+28}" class="tm">drawn placeholder box: the target when Area is auto</text>
+<text x="${P.x+P.w/2}" y="370" text-anchor="middle" class="b">image ${Math.round(r.w)} × ${Math.round(r.h)} pt in a ${Math.round(box.w)} × ${Math.round(box.h)} pt target</text>`;
+$('icap').textContent=(area=='auto'?'Auto finds the surrounding box, so the image is large. ':'Element keeps the tiny text box; this was the old behaviour. ')+({contain:'Contain keeps the logo’s 5:2 shape and leaves margins.',cover:'Cover fills the box and Pillow crops the overflow.',stretch:'Stretch fills the box exactly and distorts the shape.'})[fit];}
 drawI();
+
+// loop
+const lp=[['1 Upload',60,40],['2 Extract',330,40],['3 Review',600,40],['4 Mapping',600,170],['5 Preview',330,170],['6 Generate',60,170]];
+$('loopg').innerHTML=lp.map(([t,x,y],i)=>`<rect x="${x}" y="${y}" width="200" height="56" rx="28" class="bx ${i==4?'bp':'bb'}"/><text x="${x+100}" y="${y+35}" text-anchor="middle" class="b">${t}</text>`).join('')
++`<path d="M260 68h66M530 68h66M700 96v70M600 198h-66M330 198h-66" class="ln" marker-end="url(#ah)"/>`;
 }
 </script>
 </body>
