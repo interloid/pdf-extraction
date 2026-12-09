@@ -34,6 +34,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
 
 from .mapping import MISSING, format_value, load_image_bytes, resolve, to_bool
+from .extraction import type3_style
 
 HIGHLIGHT = {
     "mapped": Color(0.13, 0.65, 0.35, alpha=0.18),
@@ -191,6 +192,11 @@ class FontResolver:
             return None
 
     def resolve(self, font_name: str | None, flags: dict[str, bool] | None, text: str) -> str:
+        # Type3 fonts carry no style flags; read their FontDescriptor instead. This also fixes
+        # documents analysed before extraction learned to do this (their flags are all false).
+        t3 = type3_style(self.doc, font_name)
+        if t3:
+            flags = {k: bool((flags or {}).get(k)) or v for k, v in t3.items()}
         for candidate in (self._embedded(font_name), self.standard(flags)):
             if candidate and self.covers(candidate, text):
                 return candidate

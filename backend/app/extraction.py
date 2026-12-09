@@ -78,9 +78,8 @@ def _visual_point(pt: Any, page: fitz.Page) -> list[float]:
     return [round(p.x, 2), round(p.y, 2)]
 
 
-def _font_flags(span: dict[str, Any]) -> dict[str, bool]:
-    flags = span.get("flags", 0)
-    name = span.get("font", "").lower()
+def _flags_from_name(name: str, flags: int = 0) -> dict[str, bool]:
+    name = name.lower()
     return {
         "bold": bool(flags & fitz.TEXT_FONT_BOLD) or "bold" in name or "black" in name or "heavy" in name,
         "italic": bool(flags & fitz.TEXT_FONT_ITALIC) or "italic" in name or "oblique" in name,
@@ -88,6 +87,55 @@ def _font_flags(span: dict[str, Any]) -> dict[str, bool]:
         and "sans" not in name,
         "mono": bool(flags & fitz.TEXT_FONT_MONOSPACED) or any(s in name for s in ("courier", "mono", "consol")),
     }
+
+
+_TYPE3_NAME = re.compile(r"^Type3 \((\d+) 0 R\)$")
+
+# PDF FontDescriptor /Flags bits (PDF 32000-1, table 123).
+_FD_FIXED_PITCH, _FD_SERIF, _FD_ITALIC, _FD_FORCE_BOLD = 1, 2, 64, 1 << 18
+
+
+def type3_style(doc: fitz.Document, font_name: str | None) -> dict[str, bool] | None:
+    """Style flags for a span whose font PyMuPDF reports as "Type3 (<xref> 0 R)".
+
+    Type3 fonts have no usable name, so PyMuPDF reports every style flag as off. PDFium
+    (Chrome's "Save as PDF") writes all fonts this way, but it still records the real
+    face in the font's /FontDescriptor (e.g. /FontName /NotoSans-Bold, /FontWeight 700,
+    /Flags with the fixed-pitch bit). Returns None when the name isn't a Type3 reference
+    or the font has no descriptor.
+    """
+    m = _TYPE3_NAME.match(font_name or "")
+    if not m:
+        return None
+    try:
+        kind, ref = doc.xref_get_key(int(m.group(1)), "FontDescriptor")
+        if kind != "xref":
+            return None
+        fd = int(ref.split()[0])
+
+        def key(k: str) -> str:
+            kind, value = doc.xref_get_key(fd, k)
+            return value if kind != "null" else ""
+
+        real_name = key("FontName").lstrip("/")
+        family = key("FontFamily").strip("()")
+        bits = int(float(key("Flags") or 0))
+        weight = float(key("FontWeight") or 0)
+        italic_angle = float(key("ItalicAngle") or 0)
+    except (ValueError, RuntimeError, IndexError):
+        return None
+    style = _flags_from_name(f"{real_name} {family}")
+    style["bold"] = style["bold"] or weight >= 600 or bool(bits & _FD_FORCE_BOLD)
+    style["italic"] = style["italic"] or italic_angle != 0 or bool(bits & _FD_ITALIC)
+    style["mono"] = style["mono"] or bool(bits & _FD_FIXED_PITCH)
+    style["serif"] = (style["serif"] or bool(bits & _FD_SERIF)) and not style["mono"]
+    return style
+
+
+def _font_flags(span: dict[str, Any], doc: fitz.Document | None = None) -> dict[str, bool]:
+    flags = _flags_from_name(span.get("font", ""), span.get("flags", 0))
+    t3 = type3_style(doc, span.get("font")) if doc is not None else None
+    return {k: flags[k] or t3[k] for k in flags} if t3 else flags
 
 
 def _structure_info(path: Path) -> dict[str, Any]:
@@ -219,7 +267,7 @@ def extract(path: Path, document_id: str) -> dict[str, Any]:
                         "color": color_to_hex(span["color"]),
                         "ascender": round(span.get("ascender", 0.9), 3),
                         "descender": round(span.get("descender", -0.2), 3),
-                        "flags": _font_flags(span),
+                        "flags": _font_flags(span, doc),
                         "direction": [round(direction[0], 3), round(direction[1], 3)],
                     }
                     text_elements.append(el)
