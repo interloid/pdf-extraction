@@ -73,6 +73,8 @@ class TextOp:
     status: str = "mapped"           # mapped | replaced | missing
     zapf: bool = False               # draw a check mark glyph
     late: bool = False               # drawn after table expansion (new table rows)
+    t3: "Type3Font | None" = None    # draw with the original Type3 glyphs instead of `font`
+    tc: float = 0.0                  # letter-spacing (PDF Tc) measured on the original, Type3 path only
 
 
 @dataclass
@@ -121,6 +123,105 @@ def _winansi(text: str) -> bool:
         return False
 
 
+class Type3Font:
+    """A Type3 font of the original PDF, reused to draw new values with the template's own glyphs.
+
+    Type3 glyphs are small drawings stored in the PDF, so a value whose characters all exist
+    in the (subset) font can be drawn exactly like the original text. Built from the font's
+    ToUnicode CMap and /Differences; codes that point at the "missing glyph" placeholder
+    are left out, so `covers()` is only true when every character really exists.
+    """
+
+    def __init__(self, xref: int, codes: dict[str, int], widths: dict[int, float]):
+        self.xref = xref
+        self.codes = codes          # unicode char -> single-byte code
+        self.widths = widths        # code -> advance in text space per 1 pt of font size
+        self.resource = f"WZT3x{xref}"
+
+    def covers(self, text: str) -> bool:
+        return bool(text) and all(ch in self.codes for ch in text)
+
+    def width(self, text: str, size: float, tc: float = 0.0) -> float:
+        return sum(self.widths.get(self.codes[ch], 0.0) for ch in text) * size + tc * max(0, len(text) - 1)
+
+    def tracking(self, original: str, box_width: float, size: float) -> float:
+        """Letter-spacing of the original text: its drawn width minus the glyphs' own widths,
+        per gap between characters (CSS letter-spacing, as PDFium writes it)."""
+        if len(original) < 2 or not self.covers(original):
+            return 0.0
+        tc = (box_width - self.width(original, size)) / (len(original) - 1)
+        return tc if 0.02 <= abs(tc) <= size * 0.25 else 0.0
+
+    def hex(self, text: str) -> str:
+        return "".join(f"{self.codes[ch]:02X}" for ch in text)
+
+    @classmethod
+    def load(cls, doc: fitz.Document, font_name: str | None) -> "Type3Font | None":
+        m = re.match(r"^Type3 \((\d+) 0 R\)$", font_name or "")
+        if not m:
+            return None
+        xref = int(m.group(1))
+        try:
+            def value(key: str) -> str:
+                kind, v = doc.xref_get_key(xref, key)
+                if kind == "xref":  # indirect object: read it
+                    return doc.xref_object(int(v.split()[0]))
+                return v if kind != "null" else ""
+
+            def numbers(raw: str) -> list[float]:
+                return [float(x) for x in re.findall(r"-?\d*\.?\d+", raw)]
+
+            matrix = numbers(value("FontMatrix"))
+            if len(matrix) != 6 or matrix[1] or matrix[2] or not matrix[0]:
+                return None  # skewed or rotated glyph space: not worth the risk
+            first = int(float(value("FirstChar") or 0))
+            widths_raw = numbers(value("Widths"))
+
+            # PyMuPDF may return the array compactly ("[0/g0/g0/g3...]"), so tokenize properly.
+            diff_tokens = re.findall(r"/[^\s/\[\]<>()]+|-?\d+(?:\.\d+)?", value("Encoding/Differences"))
+            glyph_of: dict[int, str] = {}
+            code = 0
+            for tok in diff_tokens:
+                if not tok.startswith("/"):
+                    code = int(float(tok))
+                else:
+                    glyph_of[code] = tok
+                    code += 1
+            # The placeholder for characters the subset lacks is mapped from many codes.
+            uses: dict[str, int] = {}
+            for g in glyph_of.values():
+                uses[g] = uses.get(g, 0) + 1
+            missing = {g for g, n in uses.items() if n > 2} | {"/.notdef"}
+
+            kind, tu = doc.xref_get_key(xref, "ToUnicode")
+            if kind != "xref":
+                return None
+            cmap = doc.xref_stream(int(tu.split()[0])).decode("latin-1")
+        except (ValueError, RuntimeError, IndexError):
+            return None
+
+        to_uni: dict[int, str] = {}
+        for block in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
+            for a, b in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
+                if len(b) == 4:
+                    to_uni[int(a, 16)] = chr(int(b, 16))
+        for block in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
+            for a, b, u in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
+                if len(u) == 4:
+                    for i in range(int(a, 16), int(b, 16) + 1):
+                        to_uni[i] = chr(int(u, 16) + i - int(a, 16))
+
+        codes: dict[str, int] = {}
+        widths: dict[int, float] = {}
+        for c, g in glyph_of.items():
+            ch = to_uni.get(c)
+            if ch is None or ch == "\ufffd" or g in missing or c > 255 or not 0 <= c - first < len(widths_raw):
+                continue
+            codes.setdefault(ch, c)
+            widths[c] = widths_raw[c - first] * abs(matrix[0])
+        return cls(xref, codes, widths) if codes else None
+
+
 class FontResolver:
     """Pick a ReportLab font for an extracted span, reusing embedded TrueType fonts when possible."""
 
@@ -129,6 +230,14 @@ class FontResolver:
         self.by_name = {self._clean(f["name"]): f for f in fonts}
         self.registered: dict[str, str] = {}
         self.unicode: dict[bool, str | None] = {}
+        self.type3_fonts: dict[str, Type3Font | None] = {}
+
+    def type3(self, font_name: str | None) -> Type3Font | None:
+        """The original Type3 font behind `font_name`, if it can be reused (see Type3Font)."""
+        key = font_name or ""
+        if key not in self.type3_fonts:
+            self.type3_fonts[key] = Type3Font.load(self.doc, font_name)
+        return self.type3_fonts[key]
 
     @staticmethod
     def _clean(name: str) -> str:
@@ -222,6 +331,17 @@ def fit_text(text: str, font: str, size: float, max_width: float) -> tuple[str, 
     while text and string_width(text + "…", font, min_size) > max_width:
         text = text[:-1]
     return text.rstrip() + "…", min_size
+
+
+def t3_fit(font: "Type3Font", text: str, size: float, max_width: float, tc: float = 0.0) -> float | None:
+    """Font size for drawing `text` with a Type3 font, or None when it would need truncating
+    (the subset has no "…" glyph), in which case the standard-font path is used instead.
+    Letter-spacing shrinks along with the size."""
+    width = font.width(text, size, tc)
+    if max_width <= 0 or width <= max_width:
+        return size
+    shrunk = size * max_width / width
+    return shrunk if shrunk >= size * 0.7 else None
 
 
 # --------------------------------------------------------------------------- geometry
@@ -346,14 +466,28 @@ def build_plan(extraction: dict[str, Any], selected: list[dict[str, Any]], mappi
             bbox = [bbox[0], bbox[1] + offset_y, bbox[2], bbox[3] + offset_y]
         width = max_width if max_width is not None else _available_width(
             el, page_elements.get(el["page"], []), page_size[el["page"]][0], replaced_ids)
+        # Reuse the template's own Type3 glyphs when every character exists in the font and
+        # the text is plain horizontal text on an unrotated page (new table rows excluded).
+        t3, tc = None, 0.0
+        if text and not check and not late and pages[el["page"]].get("rotation", 0) % 360 == 0 \
+                and tuple(el.get("direction") or (1, 0)) == (1, 0):
+            t3 = fonts.type3(el.get("font"))
+            if t3:
+                ob = el["bbox"]
+                tc = t3.tracking(el.get("text") or "", ob[2] - ob[0], size)
+            if t3 and (not t3.covers(text) or t3_fit(t3, text, size, width, tc) is None):
+                t3, tc = None, 0.0
+            if t3 and el.get("origin"):  # the real baseline, not the estimate used for other fonts
+                origin = [el["origin"][0], el["origin"][1] + offset_y]
         if text or check:
             plan.text_ops.append(TextOp(page=el["page"], bbox=bbox, origin=origin, text=text, size=size,
                                         color=color, font=font, max_width=width,
                                         direction=tuple(el["direction"]) if el.get("direction") else None,
-                                        status=status, zapf=check, late=late))
+                                        status=status, zapf=check, late=late, t3=t3, tc=tc))
         if highlight:
             if text and not check:  # cover the new value, which may be wider than the template text
-                bbox = [bbox[0], bbox[1], max(bbox[2], bbox[0] + min(string_width(text, font, size), width)), bbox[3]]
+                drawn = t3.width(text, size, tc) if t3 else string_width(text, font, size)
+                bbox = [bbox[0], bbox[1], max(bbox[2], bbox[0] + min(drawn, width)), bbox[3]]
             plan.highlights.append((el["page"], bbox, status, late))
 
     # Static content that the user asked to change to a fixed text.
@@ -762,7 +896,7 @@ def _draw_overlay(doc: fitz.Document, pdf: pikepdf.Pdf, ops: list[TextOp],
             c.drawPath(path, fill=1, stroke=1)
 
         for op in ops:
-            if op.page != pno:
+            if op.page != pno or op.t3:
                 continue
             x, y = tf.point(*op.origin)
             angle = tf.angle(op.origin, op.direction)
@@ -791,6 +925,39 @@ def _draw_overlay(doc: fitz.Document, pdf: pikepdf.Pdf, ops: list[TextOp],
         if rotation:
             overlay.pages[idx].Rotate = rotation
         target.add_overlay(overlay.pages[idx], pikepdf.Rectangle(*[float(v) for v in target.mediabox]))
+        _draw_type3(doc, pdf, target, pno, [op for op in ops if op.page == pno and op.t3])
+
+
+def _pin_type3_fonts(doc: fitz.Document, ops: list[TextOp]) -> None:
+    """Give each page a resource entry for the Type3 fonts its new values use.
+
+    Done in the fitz stage, where xrefs are still the original's (they are renumbered on
+    save), and after redaction, which may have dropped the font's last use on the page.
+    """
+    for op in ops:
+        if op.t3:
+            doc.xref_set_key(doc[op.page].xref, f"Resources/Font/{op.t3.resource}", f"{op.t3.xref} 0 R")
+
+
+def _draw_type3(doc: fitz.Document, pdf: pikepdf.Pdf, target: pikepdf.Page, pno: int, ops: list[TextOp]) -> None:
+    """Draw values with the template's Type3 glyphs, as a separate content stream on top."""
+    if not ops:
+        return
+    mb = [float(v) for v in target.mediabox]
+    tf = _Transform(doc[pno], mb)
+    parts = ["q"]
+    for op in ops:
+        size = t3_fit(op.t3, op.text, op.size, op.max_width, op.tc) or op.size
+        tc = op.tc * size / op.size
+        x, y = tf.point(*op.origin)
+        rgb = HexColor(op.color)
+        parts.append(
+            f"BT /{op.t3.resource} {size:.4f} Tf {tc:.4f} Tc 0 Tw 100 Tz 0 Tr 0 Ts "
+            f"{rgb.red:.4f} {rgb.green:.4f} {rgb.blue:.4f} rg "
+            f"1 0 0 1 {x + mb[0]:.4f} {y + mb[1]:.4f} Tm <{op.t3.hex(op.text)}> Tj ET"
+        )
+    parts.append("Q")
+    target.contents_add(pikepdf.Stream(pdf, "\n".join(parts).encode("latin-1")), prepend=False)
 
 
 def _page_form(pdf: pikepdf.Pdf, page: pikepdf.Page) -> pikepdf.Object:
@@ -893,9 +1060,14 @@ def generate(original: Path, extraction: dict[str, Any], selected: list[dict[str
     fonts = FontResolver(doc, extraction.get("fonts", []))
     plan = build_plan(extraction, selected, mappings, data, fonts, highlight)
 
+    expanded_pages = {ex.page for ex in plan.expansions}
+    for op in plan.text_ops:  # pages that become form XObjects keep the standard-font path
+        if op.t3 and op.page in expanded_pages:
+            op.t3 = None
     _fill_widgets(doc, plan.widget_values)
     _apply_redactions(doc, plan.redactions)
     _insert_images(doc, plan.images)
+    _pin_type3_fonts(doc, plan.text_ops)
     staged = doc.tobytes(garbage=1, deflate=True)
 
     early_ops = [o for o in plan.text_ops if not o.late]
